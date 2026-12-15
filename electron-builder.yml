@@ -1,0 +1,34 @@
+appId: com.pooltoken.demo
+productName: PoolToken
+copyright: Copyright © 2026 PoolToken
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+asar: true
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.finance
+  artifactName: PoolToken-${version}-${arch}.${ext}
+win:
+  target:
+    - nsis
+  artifactName: PoolToken-${version}-setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Finance
+  maintainer: ops@pooltoken.demo
+  artifactName: PoolToken-${version}-${arch}.${ext}

@@ -1,0 +1,972 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { BarRow, Panel, PanelHead, Progress, Stat } from '../components/ui'
+import {
+  bridge,
+  EMPTY_INSIGHTS,
+  tokens,
+  unavailable,
+  type Catalog,
+  type ChannelView,
+  type Insights,
+  type ModelRow,
+  type Snapshot,
+  type UsageSummary,
+} from '../lib/freeModel'
+
+const EMPTY_BUCKET = { input: 0, output: 0, cached: 0, requests: 0, failed: 0, estimated: 0 }
+const EMPTY_USAGE: UsageSummary = {
+  totals: EMPTY_BUCKET,
+  today: EMPTY_BUCKET,
+  byChannel: {},
+  byKey: {},
+  series: [],
+  recent: [],
+}
+
+const statusText: Record<string, string> = {
+  ok: '可用',
+  empty: '清单为空',
+  error: '不可达',
+  throttled: '被限流',
+  unconfigured: '待配置',
+  unknown: '未检测',
+}
+
+function statusTone(status: string) {
+  if (status === 'ok') return 'mint'
+  if (status === 'throttled' || status === 'error') return 'amber'
+  return 'grey'
+}
+
+function kindLabel(channel: ChannelView) {
+  if (channel.kind === 'keyless') return '免密'
+  if (channel.kind === 'local') return '本机'
+  return '自备 Key'
+}
+
+function maskKey(key: string) {
+  if (!key) return '—'
+  return key.length > 14 ? `${key.slice(0, 10)}••••${key.slice(-4)}` : key
+}
+
+const HEALTH_TEXT: Record<string, string> = {
+  ok: '可生成',
+  empty: '空回复',
+  'reasoning-only': '只有推理',
+  quota: '限流/额度',
+  auth: '鉴权失败',
+  model: '模型不可用',
+  timeout: '超时',
+  network: '网络失败',
+  aborted: '已取消',
+  error: '失败',
+  unknown: '未体检',
+}
+
+function healthTone(state?: string) {
+  if (state === 'ok') return 'mint'
+  if (state === 'quota' || state === 'reasoning-only' || state === 'empty') return 'amber'
+  if (state && state !== 'unknown') return 'danger'
+  return 'grey'
+}
+
+function timeAgo(at: number) {
+  if (!at) return '尚未体检'
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000))
+  if (seconds < 60) return `${seconds} 秒前`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`
+  return new Date(at).toLocaleDateString('zh-CN')
+}
+
+function QualityBadge({ model }: { model: ModelRow }) {
+  const quality = model.quality
+  if (!quality) return <span className="badge grey">未评分</span>
+  const tone = quality.tier === 'S' ? 'mint' : quality.tier === 'A' ? 'violet' : quality.tier === 'B' ? 'grey' : 'amber'
+  return (
+    <span className={`badge ${tone}`} title={`${quality.label} · ${quality.reasons.join('；')}`}>
+      {quality.tier} · {quality.label}
+    </span>
+  )
+}
+
+function HealthDots({ model }: { model: ModelRow }) {
+  const recent = model.health?.recent ?? []
+  if (recent.length === 0) return <span style={{ fontSize: 10.5, color: 'var(--dim)' }}>无记录</span>
+  return (
+    <span className="health-dots" title={recent.map((event) => `${new Date(event.at).toLocaleString('zh-CN')} ${HEALTH_TEXT[event.state] ?? event.state} ${event.error}`).join('\n')}>
+      {recent.slice(0, 6).map((event) => (
+        <i key={event.at} className={healthTone(event.state)} title={`${HEALTH_TEXT[event.state] ?? event.state} · ${event.latencyMs}ms`} />
+      ))}
+    </span>
+  )
+}
+
+function Stars({ value, onChange }: { value: number; onChange: (next: number) => void }) {
+  return (
+    <span className="stars">
+      {[1, 2, 3, 4, 5].map((star) => (
+        <button
+          key={star}
+          type="button"
+          className={`star ${value >= star ? 'on' : ''}`}
+          title={`${star} 星`}
+          onClick={() => onChange(value === star ? 0 : star)}
+        >
+          ★
+        </button>
+      ))}
+    </span>
+  )
+}
+
+function Modal({
+  open,
+  title,
+  onClose,
+  children,
+  footer,
+}: {
+  open: boolean
+  title: string
+  onClose: () => void
+  children: ReactNode
+  footer?: ReactNode
+}) {
+  if (!open) return null
+  return (
+    <div className="modal-mask" onClick={onClose}>
+      <div className="modal" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-hd">
+          <span>{title}</span>
+          <button className="modal-x" onClick={onClose} aria-label="关闭">×</button>
+        </div>
+        <div className="modal-bd">{children}</div>
+        {footer && <div className="modal-ft">{footer}</div>}
+      </div>
+    </div>
+  )
+}
+
+export default function Free() {
+  const api = useMemo(() => bridge(), [])
+  const [snapshot, setSnapshot] = useState<Snapshot>(unavailable)
+  const [catalog, setCatalog] = useState<Catalog>({ models: [], warnings: [], at: 0 })
+  const [usage, setUsage] = useState<UsageSummary>(EMPTY_USAGE)
+  const [insights, setInsights] = useState<Insights>(EMPTY_INSIGHTS)
+  const [modelFilter, setModelFilter] = useState('all')
+  const [modelQuery, setModelQuery] = useState('')
+  const [probeProgress, setProbeProgress] = useState({ done: 0, total: 0 })
+  const [channelKeys, setChannelKeys] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState('')
+  const [selected, setSelected] = useState('')
+  const [prompt, setPrompt] = useState('用三句话解释 token 是怎么被计费的。')
+  const [answer, setAnswer] = useState('')
+  const [thinking, setThinking] = useState('')
+  const [showThinking, setShowThinking] = useState(true)
+  const [meta, setMeta] = useState<{ model: string; channel: string; usage: string; ms: number } | null>(null)
+  const [error, setError] = useState('')
+  const [probe, setProbe] = useState<Record<string, string>>({})
+  const [copied, setCopied] = useState('')
+  const [aliasOpen, setAliasOpen] = useState(false)
+  const [aliasDraft, setAliasDraft] = useState('')
+  const [aliasError, setAliasError] = useState('')
+  const [gatewayTest, setGatewayTest] = useState<{ ok: boolean; text: string } | null>(null)
+  const requestRef = useRef('')
+
+  const reload = useCallback(async () => {
+    if (!api) return
+    const [nextSnapshot, nextUsage, nextInsights] = await Promise.all([
+      api.snapshot(),
+      api.usage(),
+      api.insights().catch(() => EMPTY_INSIGHTS),
+    ])
+    setSnapshot(nextSnapshot)
+    setUsage(nextUsage)
+    setInsights(nextInsights)
+  }, [api])
+
+  const refreshCatalog = useCallback(async (force = false) => {
+    if (!api) return
+    setBusy('catalog')
+    try {
+      const next = await api.catalog({ force })
+      setCatalog(next)
+      setSelected((current) => (next.models.some((m) => m.key === current) ? current : next.models[0]?.key ?? ''))
+      await reload()
+    } finally {
+      setBusy('')
+    }
+  }, [api, reload])
+
+  useEffect(() => {
+    if (!api) return
+    void refreshCatalog(false)
+  }, [api, refreshCatalog])
+
+  useEffect(() => {
+    if (!api) return undefined
+    return api.onDelta(({ requestId, text, kind }) => {
+      if (requestId !== requestRef.current) return
+      if (kind === 'reasoning') setThinking((current) => current + text)
+      else setAnswer((current) => current + text)
+    })
+  }, [api])
+
+  useEffect(() => {
+    setAliasDraft(snapshot.router.alias)
+  }, [snapshot.router.alias])
+
+  const copy = async (text: string, tag: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(tag)
+      setTimeout(() => setCopied(''), 1500)
+    } catch {
+      /* 剪贴板不可用时静默 */
+    }
+  }
+
+  const toggleGateway = async (enabled: boolean) => {
+    if (!api) return
+    setBusy('gateway')
+    try {
+      await api.toggleGateway(enabled)
+      await reload()
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const runGatewayTest = async () => {
+    if (!api) return
+    setBusy('test')
+    setGatewayTest(null)
+    try {
+      const result = await api.testGateway()
+      setGatewayTest({
+        ok: result.ok,
+        text: result.ok
+          ? `${result.status} · ${result.latencyMs}ms · ${result.channel}/${result.model} · “${(result.text || '').slice(0, 40)}”`
+          : `${result.message || '测试失败'}（HTTP ${result.status}）`,
+      })
+      await reload()
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const saveChannel = async (id: string, patch: Parameters<NonNullable<ReturnType<typeof bridge>>['saveChannel']>[1]) => {
+    if (!api) return
+    setSnapshot(await api.saveChannel(id, patch))
+  }
+
+  const runModelProbe = async (key: string) => {
+    if (!api) return
+    setProbe((current) => ({ ...current, [`model:${key}`]: '体检中…' }))
+    try {
+      const result = await api.probeModel(key)
+      setProbe((current) => ({
+        ...current,
+        [`model:${key}`]: result.state === 'ok'
+          ? `可生成 · ${result.latencyMs}ms`
+          : `${HEALTH_TEXT[result.state] ?? result.state} · ${result.error || ''}`,
+      }))
+      await refreshCatalog(false)
+    } catch (err) {
+      setProbe((current) => ({ ...current, [`model:${key}`]: `失败 · ${(err as Error).message}` }))
+    }
+  }
+
+  const runAllModelProbes = async () => {
+    if (!api || realModels.length === 0 || busy === 'probe-all') return
+    setBusy('probe-all')
+    setProbeProgress({ done: 0, total: realModels.length })
+    try {
+      // 分批调用，界面能看到进度；每批 3 个，避免瞬间打满免费请求额度。
+      const keys = realModels.map((model) => model.key)
+      for (let index = 0; index < keys.length; index += 3) {
+        const batch = keys.slice(index, index + 3)
+        await Promise.all(batch.map((key) => api.probeModel(key).catch(() => null)))
+        setProbeProgress({ done: Math.min(keys.length, index + batch.length), total: keys.length })
+        await refreshCatalog(false)
+      }
+      await reload()
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const runProbe = async (id: string) => {
+    if (!api) return
+    setProbe((current) => ({ ...current, [id]: '探测中…' }))
+    try {
+      const result = await api.test(id)
+      setProbe((current) => ({
+        ...current,
+        [id]: result.ok
+          ? `通 · ${result.modelCount} 个模型 · ${result.latencyMs}ms`
+          : `失败 · ${result.error || statusText[result.status] || result.status}`,
+      }))
+      await refreshCatalog(true)
+    } catch (err) {
+      setProbe((current) => ({ ...current, [id]: `失败 · ${(err as Error).message}` }))
+    }
+  }
+
+  const saveAlias = async () => {
+    if (!api) return
+    const alias = aliasDraft.trim()
+    if (!alias) {
+      setAliasError('通用模型名不能为空')
+      return
+    }
+    try {
+      const next = await api.patchRouter({ alias })
+      setSnapshot(next)
+      setAliasOpen(false)
+      setAliasError('')
+      await refreshCatalog(false)
+    } catch (err) {
+      setAliasError((err as Error).message)
+    }
+  }
+
+  const toggleRouterModel = async (key: string) => {
+    if (!api) return
+    const current = snapshot.router.models.length ? snapshot.router.models : catalog.models.map((m) => m.key)
+    const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
+    if (next.length === 0) return
+    setSnapshot(await api.patchRouter({ models: next }))
+  }
+
+  const rate = async (key: string, stars: number) => {
+    if (!api) return
+    setSnapshot(await api.rateModel(key, stars))
+  }
+
+  const send = async () => {
+    if (!api || !selected || !prompt.trim()) return
+    const requestId = `req-${Date.now()}`
+    requestRef.current = requestId
+    setAnswer('')
+    setThinking('')
+    setError('')
+    setMeta(null)
+    setBusy('chat')
+    try {
+      const result = await api.chat({
+        requestId,
+        model: selected,
+        stream: true,
+        messages: [{ role: 'user', content: prompt.trim() }],
+      })
+      if (result.ok) {
+        setMeta({
+          model: result.model,
+          channel: result.channelLabel,
+          usage: `${tokens(result.usage.input)} in / ${tokens(result.usage.output)} out${result.estimated ? '（估）' : ''}`,
+          ms: result.latencyMs,
+        })
+        setUsage(await api.usage())
+      } else {
+        setError(`${result.code} · ${result.message}`)
+        setUsage(await api.usage())
+      }
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const gatewayOn = snapshot.gatewayRuntime.running
+  const baseUrl = snapshot.gatewayRuntime.url || snapshot.gateway.url || `http://127.0.0.1:${snapshot.gateway.port}/v1`
+  const primary = snapshot.gateway.keys[0]
+  const realModels = catalog.models.filter((model) => !model.auto)
+  const routerSelected = snapshot.router.models.length
+    ? snapshot.router.models.filter((key) => catalog.models.some((m) => m.key === key))
+    : realModels.map((m) => m.key)
+  const channelTotals = Object.entries(usage.byChannel)
+    .map(([id, bucket]) => ({ id, total: bucket.input + bucket.output, bucket }))
+    .sort((a, b) => b.total - a.total)
+  const channelMax = Math.max(1, ...channelTotals.map((row) => row.total))
+  const healthyModels = realModels.filter((model) => model.health?.lastState === 'ok').length
+  const testedModels = realModels.filter((model) => model.health?.lastCheckedAt).length
+  const quotaByChannel = new Map(insights.quotas.map((quota) => [quota.id, quota]))
+  const filteredModels = realModels.filter((model) => {
+    const query = modelQuery.trim().toLowerCase()
+    const matchesQuery = !query || `${model.model} ${model.label} ${model.channelLabel}`.toLowerCase().includes(query)
+    if (!matchesQuery) return false
+    if (modelFilter === 'healthy') return model.health?.lastState === 'ok'
+    if (modelFilter === 'issues') return Boolean(model.health?.lastState && model.health.lastState !== 'ok')
+    if (modelFilter === 'untested') return !model.health?.lastCheckedAt
+    if (modelFilter === 'high') return model.quality?.tier === 'S' || model.quality?.tier === 'A'
+    return true
+  })
+  const kiloQuota = quotaByChannel.get('kilo')
+  const totalTodayTokens = usage.today.input + usage.today.output
+  const totalAllTokens = usage.totals.input + usage.totals.output
+
+  if (!api) {
+    return (
+      <div className="page">
+        <Panel>
+          <PanelHead title="免费模型" extra={<span className="badge amber">未连接主进程</span>} />
+          <div className="panel-body">
+            <p className="desc" style={{ margin: 0 }}>
+              免费渠道需要主进程发起真实网络请求，只能在桌面应用里使用。请用 <span className="mono">npm run dev</span> 启动。
+            </p>
+          </div>
+        </Panel>
+      </div>
+    )
+  }
+
+  return (
+    <div className="page">
+      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' }}>
+        <div>
+          <div className="kicker">FREE TOKEN COMMAND CENTER</div>
+          <h1 className="title" style={{ marginTop: 10 }}>免费模型控制台</h1>
+          <p className="desc" style={{ marginTop: 8, maxWidth: 780 }}>
+            先看哪些模型现在真的能生成，再看质量、限流和消耗。所有请求由本机直连上游，
+            统一汇聚到 OpenAI 兼容网关；通用模型名 <span className="mono" style={{ color: 'var(--mint)' }}>{snapshot.router.alias}</span> 自动切换可用候选。
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button className="btn ghost" onClick={() => void refreshCatalog(true)} disabled={busy === 'catalog'}>
+            {busy === 'catalog' ? '刷新中…' : '刷新清单'}
+          </button>
+          <button className="btn primary" onClick={() => void runAllModelProbes()} disabled={busy === 'probe-all' || realModels.length === 0}>
+            {busy === 'probe-all'
+              ? `体检 ${probeProgress.done}/${probeProgress.total}`
+              : `一键体检 ${realModels.length} 个模型`}
+          </button>
+        </div>
+      </div>
+
+      <div className="stat-grid">
+        <Stat
+          label="当前可生成"
+          value={testedModels ? `${healthyModels}/${testedModels}` : '待体检'}
+          unit={testedModels ? '个已测模型' : undefined}
+          tone="mint"
+          foot={`清单共 ${realModels.length} 个 · 最近一次真实对话/体检结果`}
+        />
+        <Stat
+          label="Kilo 本小时请求余量"
+          value={kiloQuota?.hourRemaining != null ? String(kiloQuota.hourRemaining) : '—'}
+          unit={kiloQuota?.hourLimit ? `/ ${kiloQuota.hourLimit} 次` : undefined}
+          tone="violet"
+          foot={kiloQuota ? `本机已用 ${kiloQuota.hourUsed} 次 · 官方按出口 IP 限流` : '启用 Kilo 后统计'}
+        />
+        <Stat
+          label="今日免费 tokens"
+          value={tokens(totalTodayTokens)}
+          unit="tokens"
+          foot={`${usage.today.requests} 次请求 · 失败 ${usage.today.failed} 次 · 仅本机账本`}
+        />
+        <Stat
+          label="累计节省用量"
+          value={tokens(totalAllTokens)}
+          unit="tokens"
+          foot={`${usage.totals.requests} 次请求 · 跨渠道总量，不是上游剩余额度`}
+        />
+      </div>
+
+      <Panel>
+        <PanelHead title="免费 token 总量口径" extra={<span className="badge amber">不能把上下文当余额</span>} />
+        <div className="panel-body" style={{ paddingTop: 8 }}>
+          <div className="quota-total">
+            <div>
+              <div className="quota-big">
+                {insights.summary.fixedTokenTotal !== null
+                  ? tokens(insights.summary.fixedTokenTotal)
+                  : insights.summary.remainingTokens !== null
+                    ? tokens(insights.summary.remainingTokens)
+                    : '无统一可加总池'}
+              </div>
+              <div className="desc" style={{ margin: '4px 0 0', maxWidth: 860 }}>{insights.summary.note}</div>
+            </div>
+            <div className="quota-tags">
+              <span className="tag">{insights.summary.requestBasedChannels} 个渠道按请求数限流</span>
+              <span className="tag">{insights.summary.observedTokenChannels} 个渠道返回实时 token 余量</span>
+              {insights.summary.unlimitedLocal && <span className="tag">本机模型无上游配额</span>}
+            </div>
+          </div>
+          <div className="quota-grid">
+            {snapshot.channels.filter((channel) => channel.enabled).map((channel) => {
+              const quota = quotaByChannel.get(channel.id)
+              if (!quota) return null
+              return (
+                <div className="quota-card" key={channel.id}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                    <b style={{ fontSize: 12 }}>{channel.label}</b>
+                    <span className={`badge ${quota.remainingTokens != null || quota.hourRemaining != null ? 'mint' : 'grey'}`}>
+                      {quota.mode === 'local' ? '本机无限额' : quota.mode === 'tokens' ? 'token 窗口' : quota.mode === 'requests' ? '请求窗口' : '额度未知'}
+                    </span>
+                  </div>
+                  <div className="quota-headline">{quota.headline}</div>
+                  <div className="quota-note">{quota.note}</div>
+                  {quota.hourLimit != null && (
+                    <Progress value={quota.hourRemaining == null ? 0 : quota.hourRemaining / quota.hourLimit} thin />
+                  )}
+                  {quota.observedAt > 0 && (
+                    <div className="quota-observed">响应头更新于 {timeAgo(quota.observedAt)}{quota.resetTokens ? ` · tokens ${quota.resetTokens}后重置` : ''}</div>
+                  )}
+                </div>
+              )
+            })}
+            {snapshot.channels.every((channel) => !channel.enabled) && (
+              <div style={{ fontSize: 12, color: 'var(--muted)' }}>还没有启用渠道。Kilo 免密，打开下方渠道开关即可获取模型清单。</div>
+            )}
+          </div>
+        </div>
+      </Panel>
+
+      <Panel className={gatewayOn ? '' : 'gateway-alert'}>
+        <div className="gateway-hero">
+          <div className="gateway-head">
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span className={`dot ${gatewayOn ? 'on' : ''}`} />
+                <span style={{ fontSize: 15, color: '#eef3fa' }}>本地 API 网关</span>
+                <span className={`badge ${gatewayOn ? 'mint' : 'amber'}`}>{gatewayOn ? '运行中' : '未开启'}</span>
+              </div>
+              <p className="desc" style={{ margin: '8px 0 0', maxWidth: 640 }}>
+                {gatewayOn
+                  ? '任何支持 OpenAI 兼容接口的工具，带上下面的密钥就能用这份免费额度。'
+                  : '开启后才会在 127.0.0.1 上暴露接口，其它工具才能用这份免费额度。'}
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn ghost" disabled={busy === 'test'} onClick={() => void runGatewayTest()}>
+                {busy === 'test' ? '测试中…' : '测试接口'}
+              </button>
+              <button
+                className={`btn ${gatewayOn ? 'ghost' : 'primary'}`}
+                disabled={busy === 'gateway'}
+                onClick={() => void toggleGateway(!gatewayOn)}
+              >
+                {busy === 'gateway' ? '处理中…' : gatewayOn ? '关闭网关' : '一键开启'}
+              </button>
+            </div>
+          </div>
+
+          {gatewayTest && (
+            <div className={`test-line ${gatewayTest.ok ? 'ok' : 'bad'}`}>{gatewayTest.text}</div>
+          )}
+
+          <div className="gateway-fields">
+            <div className="copy-field">
+              <div className="copy-label">API Base URL</div>
+              <div className="copy-row">
+                <code className="copy-value">{baseUrl}</code>
+                <button className="btn ghost small" onClick={() => void copy(baseUrl, 'url')}>
+                  {copied === 'url' ? '已复制' : '复制'}
+                </button>
+              </div>
+            </div>
+            <div className="copy-field">
+              <div className="copy-label">密钥（{snapshot.gateway.keys.length}）</div>
+              <div className="copy-row">
+                <code className="copy-value">{primary ? maskKey(primary.key) : '开启后自动生成'}</code>
+                <button className="btn ghost small" disabled={!primary} onClick={() => void copy(primary.key, 'primary')}>
+                  {copied === 'primary' ? '已复制' : '复制'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="gateway-foot">
+            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--dim)' }}>
+              <span>今日 <b className="num mint">{tokens(usage.today.input + usage.today.output)}</b> tokens</span>
+              <span>累计 <b className="num">{tokens(usage.totals.input + usage.totals.output)}</b> tokens</span>
+              <span>转发 <b className="num">{usage.totals.requests}</b> 次</span>
+            </div>
+            <Link className="btn ghost small" to="/settings">管理密钥与有效期</Link>
+          </div>
+
+          <div className="router-line">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span className="badge violet">通用模型名</span>
+              <code className="mono" style={{ fontSize: 12.5, color: '#e6fff8' }}>{snapshot.router.alias}</code>
+              <span style={{ fontSize: 11.5, color: 'var(--dim)' }}>
+                → 在 {routerSelected.length} 个候选里按评价自动选，额度用光切下一个
+              </span>
+            </div>
+            <button className="btn ghost small" onClick={() => setAliasOpen(true)}>设置</button>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel>
+        <PanelHead
+          title="模型质量、健康与剩余额度"
+          extra={<span className="badge grey">{filteredModels.length}/{realModels.length} 个 · 星星用于路由</span>}
+        />
+        <div className="panel-body" style={{ paddingTop: 6 }}>
+          <div className="model-toolbar">
+            <input
+              className="input"
+              style={{ maxWidth: 300 }}
+              placeholder="搜索模型 id / 渠道"
+              value={modelQuery}
+              onChange={(event) => setModelQuery(event.target.value)}
+            />
+            <select className="select" value={modelFilter} onChange={(event) => setModelFilter(event.target.value)}>
+              <option value="all">全部模型</option>
+              <option value="healthy">最近可生成</option>
+              <option value="issues">最近异常/空回复</option>
+              <option value="untested">尚未体检</option>
+              <option value="high">仅 S/A 高质量档</option>
+            </select>
+            <span style={{ fontSize: 11, color: 'var(--dim)', lineHeight: 1.7 }}>
+              质量档来自模型卡启发式评估；成功率只统计最近 {realModels[0]?.health?.recent.length || 8} 次本机记录。
+              额度列为空表示上游未公开/无法核实，不是无限。
+            </span>
+          </div>
+          {realModels.length === 0 ? (
+            <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.9 }}>
+              还没有可用模型。先在下方“渠道与条款”启用 Kilo 免费池，不需要任何凭据。
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="data model-insight-table">
+                <thead>
+                  <tr>
+                    <th style={{ paddingLeft: 0 }}>模型 / 能力</th>
+                    <th>质量</th>
+                    <th>最近状态</th>
+                    <th>剩余 / 今日用量</th>
+                    <th>上下文 / 输出</th>
+                    <th>路由评价</th>
+                    <th style={{ textAlign: 'right', paddingRight: 0 }}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredModels.map((model) => {
+                    const health = model.health
+                    const state = health?.lastState ?? 'unknown'
+                    const message = probe[`model:${model.key}`] || health?.lastError || ''
+                    return (
+                      <tr key={model.key}>
+                        <td style={{ paddingLeft: 0, minWidth: 230 }}>
+                          <div className="mono" style={{ fontSize: 11.8, color: '#dfe7f2' }}>{model.model}</div>
+                          <div style={{ fontSize: 10.5, color: 'var(--dim)', marginTop: 3 }}>
+                            {model.channelLabel}
+                            {model.tools ? ' · tools' : ''}{model.reasoning ? ' · reasoning' : ''}{model.vision ? ' · vision' : ''}
+                            {model.quality?.paramsTotalB ? ` · ${model.quality.paramsTotalB}B${model.quality.paramsActiveB ? `/${model.quality.paramsActiveB}B active` : ''}` : ''}
+                          </div>
+                          {message && (
+                            <div className={`model-error ${state === 'ok' ? 'ok' : ''}`} title={message}>
+                              {message}
+                            </div>
+                          )}
+                        </td>
+                        <td><QualityBadge model={model} /></td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                            <span className={`badge ${healthTone(state)}`}>{HEALTH_TEXT[state] ?? state}</span>
+                            <HealthDots model={model} />
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--dim)', marginTop: 4 }}>
+                            {health?.recentCount
+                              ? `${health.recentSuccess}/${health.recentCount} 次可生成 · ${health.lastLatencyMs}ms · ${timeAgo(health.lastCheckedAt)}`
+                              : timeAgo(0)}
+                          </div>
+                        </td>
+                        <td style={{ maxWidth: 215 }}>
+                          <div className="quota-cell">
+                            {model.quota?.estimatedRemaining != null ? (
+                              <><b className="num mint">{tokens(model.quota.estimatedRemaining)}</b><span> tokens 估算剩余</span></>
+                            ) : model.channel === 'kilo' ? (
+                              <><b className="num">{quotaByChannel.get('kilo')?.hourRemaining ?? '—'}</b><span> 次/小时（全池共享）</span></>
+                            ) : model.channel === 'openrouter' ? (
+                              <span>共享 50/1000 次/日</span>
+                            ) : (
+                              <span>余额未知</span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--dim)', marginTop: 3 }} title={model.quota?.label}>
+                            今日 {tokens(model.quota?.todayTokens ?? insights.windows.byModel[model.key]?.todayTokens ?? 0)} tok
+                            {' · '}{insights.windows.byModel[model.key]?.todayRequests ?? 0} 次
+                          </div>
+                        </td>
+                        <td className="mono" style={{ fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                          {model.context ? tokens(model.context) : '—'}
+                          <div style={{ color: 'var(--dim)', fontSize: 10 }}>out {model.maxOutput ? tokens(model.maxOutput) : '—'}</div>
+                        </td>
+                        <td><Stars value={snapshot.router.ratings[model.key] ?? 0} onChange={(stars) => void rate(model.key, stars)} /></td>
+                        <td style={{ textAlign: 'right', paddingRight: 0, whiteSpace: 'nowrap' }}>
+                          <button className="btn ghost small" onClick={() => void runModelProbe(model.key)}>体检</button>
+                          <button
+                            className={`btn ${selected === model.key ? 'primary' : 'ghost'} small`}
+                            style={{ marginLeft: 5 }}
+                            onClick={() => {
+                              setSelected(model.key)
+                              document.getElementById('try-model')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                            }}
+                          >
+                            {selected === model.key ? '已选' : '试它'}
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {catalog.warnings.length > 0 && (
+            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(255,255,255,0.08)' }}>
+              {catalog.warnings.map((warning) => (
+                <div key={warning.channel + warning.message} style={{ fontSize: 11.5, color: 'var(--amber)', lineHeight: 1.8 }}>
+                  · {warning.message}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="method-note">
+            健康状态来自真实最小对话，不只是 GET /models。HTTP 200 但只返回推理、没有可见内容时标为“只有推理”；
+            强制 tools 的专用模型需要工具参数，普通文本体检失败不代表清单不可用。
+            今日剩余用官方日上限减去本机账本估算，可能遗漏其他调用方或上游计量差异；以平台控制台为准。
+          </div>
+        </div>
+      </Panel>
+
+      <Panel>
+        <PanelHead title="渠道、额度规则与配置" extra={<span className="badge mint">密钥只存本机 · 0600</span>} />
+        <div className="panel-body channel-grid">
+          {snapshot.channels.map((channel) => {
+            const quota = quotaByChannel.get(channel.id)
+            return (
+              <div className="channel-card" key={channel.id}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12.5, color: '#e2e8f2' }}>{channel.label}</span>
+                    <span className="tag">{kindLabel(channel)}</span>
+                    {channel.experimental && <span className="badge amber">实验</span>}
+                  </div>
+                  <button
+                    className={`switch ${channel.enabled ? 'on' : ''}`}
+                    aria-label={`${channel.enabled ? '关闭' : '启用'} ${channel.label}`}
+                    onClick={() => void saveChannel(channel.id, { enabled: !channel.enabled }).then(() => refreshCatalog(true))}
+                  />
+                </div>
+                <div style={{ fontSize: 10.8, color: 'var(--muted)', marginTop: 6, lineHeight: 1.75 }}>{channel.freeMode}</div>
+                <div style={{ fontSize: 10.5, color: 'var(--dim)', marginTop: 5, lineHeight: 1.7 }}>{quota?.note || channel.limits}</div>
+                {channel.needsKey && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                    <input
+                      className="input"
+                      type="password"
+                      placeholder={channel.hasKey ? `已保存 ${channel.keyHint}；输入新值覆盖` : '粘贴 API Key'}
+                      value={channelKeys[channel.id] ?? ''}
+                      onChange={(event) => setChannelKeys((current) => ({ ...current, [channel.id]: event.target.value }))}
+                    />
+                    <button
+                      className="btn ghost small"
+                      onClick={() => {
+                        void saveChannel(channel.id, { apiKey: channelKeys[channel.id] ?? '' }).then(() => {
+                          setChannelKeys((current) => ({ ...current, [channel.id]: '' }))
+                          return refreshCatalog(true)
+                        })
+                      }}
+                    >
+                      保存
+                    </button>
+                  </div>
+                )}
+                {(channel.editableBaseUrl || channel.wire === 'anon') && (
+                  <input
+                    className="input"
+                    style={{ marginTop: 7 }}
+                    key={channel.baseUrl}
+                    defaultValue={channel.baseUrl}
+                    placeholder={channel.baseUrl || 'https://…/v1'}
+                    onBlur={(event) => {
+                      const value = event.target.value.trim()
+                      if (value !== channel.baseUrl) void saveChannel(channel.id, { baseUrl: value }).then(() => refreshCatalog(true))
+                    }}
+                  />
+                )}
+                {channel.requiresContract && (
+                  <div className="contract-line">
+                    <span className={`badge ${snapshot.contract.ready ? 'mint' : 'amber'}`}>
+                      {snapshot.contract.ready ? `契约 ${snapshot.contract.toolCount} 工具` : '未导入契约'}
+                    </span>
+                    <button
+                      className="btn ghost small"
+                      onClick={async () => {
+                        if (!api) return
+                        const result = await api.importContract()
+                        if (!result.canceled && !result.error) {
+                          setProbe((current) => ({ ...current, [channel.id]: `契约已导入：${result.contract?.toolCount ?? 0} 个工具` }))
+                          await reload()
+                        } else if (result.error) {
+                          setProbe((current) => ({ ...current, [channel.id]: result.error || '' }))
+                        }
+                      }}
+                    >
+                      导入契约
+                    </button>
+                    {snapshot.contract.ready && (
+                      <button className="btn ghost small" onClick={() => void api.clearContract().then(reload)}>清除</button>
+                    )}
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, gap: 8 }}>
+                  <span className={`badge ${statusTone(channel.status)}`}>
+                    {statusText[channel.status] ?? channel.status} · {channel.modelCount} 个
+                  </span>
+                  <button className="btn ghost small" onClick={() => void runProbe(channel.id)}>测清单</button>
+                </div>
+                {(probe[channel.id] || channel.lastError) && (
+                  <div className="channel-error">{probe[channel.id] || channel.lastError}</div>
+                )}
+                <div className="channel-links">
+                  {channel.homepage && <a href={channel.homepage} target="_blank" rel="noreferrer">官网</a>}
+                  {channel.docs && <a href={channel.docs} target="_blank" rel="noreferrer">额度/限流文档</a>}
+                  <span title={channel.caveat}>隐私：{channel.caveat}</span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </Panel>
+
+      <Panel>
+        <div id="try-model" />
+        <PanelHead
+          title="试跑"
+          extra={
+            <select className="select" value={selected} onChange={(event) => setSelected(event.target.value)}>
+              <option value={snapshot.router.alias}>{snapshot.router.alias}（自动）</option>
+              {realModels.map((model) => (
+                <option key={model.key} value={model.key}>{model.model}</option>
+              ))}
+            </select>
+          }
+        />
+        <div className="panel-body">
+          <div style={{ display: 'grid', gap: 10 }}>
+            <textarea className="input" value={prompt} onChange={(event) => setPrompt(event.target.value)} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <span style={{ fontSize: 11, color: 'var(--dim)' }}>请求直接由主进程发往上游，不经过本应用的服务器。</span>
+              <button className="btn primary small" disabled={!selected || busy === 'chat'} onClick={() => void send()}>
+                {busy === 'chat' ? '请求中…' : '发送'}
+              </button>
+            </div>
+
+            {(thinking || busy === 'chat') && (
+              <div className="think-box">
+                <button className="think-head" onClick={() => setShowThinking((open) => !open)}>
+                  <span>{busy === 'chat' && !answer ? '思考中…' : '思考过程'}</span>
+                  <span style={{ color: 'var(--dim)' }}>{showThinking ? '收起' : '展开'}</span>
+                </button>
+                {showThinking && <div className="think-body">{thinking || '…'}</div>}
+              </div>
+            )}
+
+            <div className="chat-out">{answer || (error ? '' : '回答会实时出现在这里。')}</div>
+
+            {error && <div style={{ fontSize: 12, color: 'var(--amber)', lineHeight: 1.8 }}>{error}</div>}
+            {meta && (
+              <div className="answer-meta">
+                <span>回答来自 <b>{meta.model}</b></span>
+                <span>渠道 <b>{meta.channel}</b></span>
+                <span className="num">{meta.usage}</span>
+                <span className="num" style={{ color: 'var(--dim)' }}>{(meta.ms / 1000).toFixed(2)}s</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </Panel>
+
+      <div className="split">
+        <Panel>
+          <PanelHead title="按渠道记账" extra={<span className="badge grey">本机账本</span>} />
+          <div className="panel-body">
+            {channelTotals.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>还没有请求记录。</div>
+            ) : (
+              channelTotals.map((row) => (
+                <BarRow key={row.id} label={row.id} value={row.total} max={channelMax} suffix={tokens(row.total)} />
+              ))
+            )}
+          </div>
+        </Panel>
+
+        <Panel>
+          <PanelHead
+            title="最近请求"
+            extra={<button className="btn ghost small" onClick={() => void api.resetUsage().then(setUsage)}>清空</button>}
+          />
+          <div className="panel-body" style={{ paddingTop: 4 }}>
+            {usage.recent.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--muted)', padding: '10px 0' }}>暂无记录</div>
+            ) : (
+              usage.recent.slice(0, 7).map((row) => (
+                <div key={`${row.at}-${row.model}`} className="kv">
+                  <dt style={{ fontSize: 11.5 }}>
+                    {new Date(row.at).toLocaleTimeString('zh-CN', { hour12: false })} · {row.channel}
+                    <div style={{ color: 'var(--dim)', fontSize: 10.5 }}>{row.model}{row.keyLabel ? ` · ${row.keyLabel}` : ''}</div>
+                  </dt>
+                  <dd style={{ textAlign: 'right', fontSize: 11 }}>
+                    <span className={row.ok ? 'mint' : 'danger'}>
+                      {row.ok ? `${tokens(row.input + row.output)} tok` : '失败'}
+                    </span>
+                    {row.estimated && <span style={{ color: 'var(--dim)' }}> · 估</span>}
+                    <div style={{ color: 'var(--dim)', fontSize: 10.5 }}>{row.latencyMs}ms</div>
+                  </dd>
+                </div>
+              ))
+            )}
+          </div>
+        </Panel>
+      </div>
+
+      <Modal
+        open={aliasOpen}
+        title="通用模型名设置"
+        onClose={() => setAliasOpen(false)}
+        footer={
+          <>
+            <button className="btn ghost small" onClick={() => setAliasOpen(false)}>取消</button>
+            <button className="btn primary small" onClick={() => void saveAlias()}>保存</button>
+          </>
+        }
+      >
+        <div style={{ display: 'grid', gap: 12 }}>
+          <label style={{ display: 'grid', gap: 6 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>调用方填写的模型名</span>
+            <input className="input" value={aliasDraft} onChange={(event) => setAliasDraft(event.target.value)} />
+          </label>
+          <p style={{ margin: 0, fontSize: 11.5, color: 'var(--dim)', lineHeight: 1.85 }}>
+            请求里写这个名字时，服务端会按「你的星级评价 → 模型能力预设 → 上下文长度」排序，
+            依次尝试候选模型；某个模型额度用光或报错就冷却一段时间，自动切到下一个。
+          </p>
+          {aliasError && <div style={{ fontSize: 11.5, color: 'var(--amber)' }}>{aliasError}</div>}
+          <div>
+            <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 8 }}>
+              参与自动切换的模型（{routerSelected.length}/{realModels.length}）
+            </div>
+            <div className="pick-list">
+              {realModels.map((model) => {
+                const checked = routerSelected.includes(model.key)
+                return (
+                  <label key={model.key} className="pick-item">
+                    <input type="checkbox" checked={checked} onChange={() => void toggleRouterModel(model.key)} />
+                    <span className="mono" style={{ fontSize: 11.5 }}>{model.model}</span>
+                    <span style={{ fontSize: 10.5, color: 'var(--dim)' }}>{model.channelLabel}</span>
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  )
+}
