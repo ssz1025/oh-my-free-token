@@ -13,7 +13,7 @@ const { CODE, UpstreamError, httpJson, openStream, sseData } = require('./transp
 const wire = require('./wire.cjs')
 const { createSettings } = require('./settings.cjs')
 const { createUsageLedger, estimateTokens } = require('./usage.cjs')
-const { createHealthLedger } = require('./health.cjs')
+const { createHealthLedger, failureState } = require('./health.cjs')
 const { parseRateLimits, normalizeModelMeta, assessQuality, modelQuota, quotaForChannel, summarizeFreeTokens } = require('./insights.cjs')
 const autoRoute = require('./router.cjs')
 
@@ -262,6 +262,8 @@ function createFreeModelService({ dataDir }) {
       stream,
       ...(Number.isFinite(request.temperature) ? { temperature: request.temperature } : {}),
       ...(Number.isFinite(request.maxTokens) ? { max_tokens: request.maxTokens } : {}),
+      ...(Array.isArray(request.tools) && request.tools.length > 0 ? { tools: request.tools } : {}),
+      ...(request.toolChoice ? { tool_choice: request.toolChoice } : {}),
     }
 
     let rename = new Map()
@@ -374,14 +376,7 @@ function createFreeModelService({ dataDir }) {
     } catch (error) {
       const quotaObservation = parseRateLimits(error?.headers)
       if (quotaObservation) health.recordQuota(channel.id, quotaObservation)
-      const state = {
-        [CODE.quota]: 'quota',
-        [CODE.auth]: 'auth',
-        [CODE.model]: 'model',
-        [CODE.timeout]: 'timeout',
-        [CODE.aborted]: 'aborted',
-        [CODE.network]: 'network',
-      }[error?.code] ?? 'error'
+      const state = failureState(error)
       usage.record({
         channel: channel.id,
         model: modelId,
@@ -492,14 +487,27 @@ function createFreeModelService({ dataDir }) {
     const target = await resolve(key)
     const started = Date.now()
     try {
-      const result = await attemptChat(target, {
+      const toolProbe = /scaledown\/toolcall/i.test(key)
+      const probeRequest = {
         model: key,
         stream: false,
-        maxTokens: 24,
+        maxTokens: 128,
         timeoutMs: 90000,
         source: 'probe',
-        messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
-      }, [{ role: 'user', content: 'Reply with exactly: OK' }])
+        messages: [{ role: 'user', content: toolProbe ? 'Get the current time.' : 'Reply with exactly: OK' }],
+        ...(toolProbe ? {
+          tools: [{
+            type: 'function',
+            function: {
+              name: 'get_current_time',
+              description: 'Get the current time',
+              parameters: { type: 'object', properties: {}, additionalProperties: false },
+            },
+          }],
+          toolChoice: 'auto',
+        } : {}),
+      }
+      const result = await attemptChat(target, probeRequest, probeRequest.messages)
       const row = health.model(key)
       return {
         key,
@@ -546,14 +554,16 @@ function createFreeModelService({ dataDir }) {
 
   function insights() {
     const windows = usage.windowStats()
-    const quotas = CHANNELS.map((channel) => {
-      const channelWindows = windows.byChannel[channel.id] ?? {}
-      return quotaForChannel(channel.id, {
-        hourUsed: channelWindows.hourRequests ?? 0,
-        todayUsed: channelWindows.todayRequests ?? 0,
-        observed: health.quota(channel.id),
+    const quotas = CHANNELS
+      .filter((channel) => settings.channel(channel.id)?.enabled)
+      .map((channel) => {
+        const channelWindows = windows.byChannel[channel.id] ?? {}
+        return quotaForChannel(channel.id, {
+          hourUsed: channelWindows.hourRequests ?? 0,
+          todayUsed: channelWindows.todayRequests ?? 0,
+          observed: health.quota(channel.id),
+        })
       })
-    })
     return {
       quotas,
       summary: summarizeFreeTokens(quotas),

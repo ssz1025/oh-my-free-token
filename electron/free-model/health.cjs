@@ -22,6 +22,20 @@ function readJson(file) {
   }
 }
 
+function failureState(error = {}) {
+  const message = String(error.message ?? '')
+  if (error.status === 429 || error.code === 'quota') return 'quota'
+  if (/non-empty ['"]?tools|only (?:respond|returns?) (?:with )?(?:a )?tool|tool choice|constrained decoding/i.test(message)) return 'tool-only'
+  return {
+    quota: 'quota',
+    auth: 'auth',
+    model: 'model',
+    timeout: 'timeout',
+    aborted: 'aborted',
+    network: 'network',
+  }[error.code] ?? 'error'
+}
+
 function createHealthLedger(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true })
   const file = path.join(dataDir, FILE)
@@ -130,4 +144,4 @@ function createHealthLedger(dataDir) {
   }
 }
 
-module.exports = { createHealthLedger, HISTORY_LIMIT }
+module.exports = { createHealthLedger, failureState, HISTORY_LIMIT }

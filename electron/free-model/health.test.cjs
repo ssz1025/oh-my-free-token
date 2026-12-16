@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { createHealthLedger } = require('./health.cjs')
+const { createHealthLedger, failureState } = require('./health.cjs')
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'pooltoken-health-'))
@@ -32,6 +32,12 @@ test('model health keeps the latest five outcomes and computes recent availabili
 
   const reopened = createHealthLedger(dir)
   assert.equal(reopened.model('kilo/m1').recent.length, 3)
+})
+
+test('tool-only 400 is a capability mismatch, not a dead model', () => {
+  assert.equal(failureState({ code: 'upstream', status: 400, message: 'requires a non-empty tools array and can only respond with a tool choice' }), 'tool-only')
+  assert.equal(failureState({ code: 'quota', status: 429, message: 'rate limited' }), 'quota')
+  assert.equal(failureState({ code: 'upstream', status: 429, message: 'Provider returned error' }), 'quota')
 })
 
 test('quota observations persist only the latest upstream rate-limit headers per channel', () => {

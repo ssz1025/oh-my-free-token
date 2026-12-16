@@ -3,11 +3,12 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "拼Token · 众筹拼主机，共享 token 额度与闲时算力出租收益",
+  "description": "拼Token · 免费模型健康、质量、额度监控与本地 OpenAI 兼容网关",
   "author": "PoolToken",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "test": "node --test electron/free-model/*.test.cjs",
     "build": "tsc --noEmit && vite build",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder",

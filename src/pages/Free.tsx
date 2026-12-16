@@ -54,6 +54,7 @@ const HEALTH_TEXT: Record<string, string> = {
   ok: '可生成',
   empty: '空回复',
   'reasoning-only': '只有推理',
+  'tool-only': '仅工具调用',
   quota: '限流/额度',
   auth: '鉴权失败',
   model: '模型不可用',
@@ -831,8 +832,8 @@ export default function Free() {
                   <span title={channel.caveat}>隐私：{channel.caveat}</span>
                 </div>
               </div>
-            )}
-          </div>
+            )
+          })}
         </div>
       </Panel>
 

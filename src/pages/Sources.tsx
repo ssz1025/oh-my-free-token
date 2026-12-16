@@ -364,8 +364,12 @@ export default function Sources() {
         <PanelHead title="常见问题" extra={<span className="badge grey">6 个问题</span>} />
         <div className="panel-body" style={{ paddingTop: 4, paddingBottom: 8 }}>
           <details className="faq">
-            <summary>免费模型用掉的 token 会计入我的份额额度吗？</summary>
-            <p>不会。免费渠道的用量只进本机账本，用于观察"白拿了多少"，不占用你认购的月度额度，也不参与募集池的成本分摊与分红计算。</p>
+            <summary>免费模型用掉的 token 会被算成付费额度吗？</summary>
+            <p>不会。免费渠道的用量只进本机账本，用于观察实际消耗；它不是账户余额，也不代表上游剩余额度。</p>
+          </details>
+          <details className="faq">
+            <summary>为什么不能把所有渠道的剩余 token 加在一起？</summary>
+            <p>Kilo、OpenRouter 主要按请求数和 IP/Key/天限流，Groq、Google 还分每分钟 token 与每日 token，本机 Ollama 则没有上游总量。不同渠道、不同窗口、不同单位不能直接相加；上下文长度是单次对话的输入窗口，也不是剩余额度。</p>
           </details>
           <details className="faq">
             <summary>为什么 Kilo 不用填 Key，OpenRouter 却要？</summary>
