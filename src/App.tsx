@@ -4,6 +4,7 @@ import { Shell } from './components/Shell'
 import Free from './pages/Free'
 import Sources from './pages/Sources'
 import Gateway from './pages/Gateway'
+import Donate from './pages/Donate'
 import Settings from './pages/Settings'
 
 function ScrollTop() {
@@ -24,6 +25,7 @@ export default function App() {
           <Route path="/free" element={<Navigate to="/" replace />} />
           <Route path="/sources" element={<Sources />} />
           <Route path="/gateway" element={<Gateway />} />
+          <Route path="/donate" element={<Donate />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

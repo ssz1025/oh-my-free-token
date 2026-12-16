@@ -209,6 +209,17 @@ export default function Settings() {
       </Panel>
 
       <Panel>
+        <PanelHead title="支持项目" extra={<span className="badge mint">支持一下</span>} />
+        <div className="panel-body" style={{ paddingTop: 12 }}>
+          <p className="desc" style={{ margin: '0 0 12px', maxWidth: 780 }}>
+            如果这个本机网关帮你省下了调用成本，可以通过爱发电、GitHub Sponsors、微信或支付宝随缘支持，
+            让免费模型的额度维持得更久。支持不影响免费额度与自动切换。
+          </p>
+          <Link className="btn ghost small" to="/donate">去支持一下</Link>
+        </div>
+      </Panel>
+
+      <Panel>
         <PanelHead title="关于" extra={<span className="badge grey">{VERSION}</span>} />
         <div className="panel-body" style={{ paddingTop: 12 }}>
           <div className="kv">

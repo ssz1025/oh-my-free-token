@@ -6,13 +6,15 @@ const nav = [
   { to: '/', label: '免费模型', idx: '01', end: true },
   { to: '/sources', label: '渠道', idx: '02', end: false },
   { to: '/gateway', label: '网关', idx: '03', end: false },
-  { to: '/settings', label: '设置', idx: '04', end: false },
+  { to: '/donate', label: '支持一下', idx: '04', end: false },
+  { to: '/settings', label: '设置', idx: '05', end: false },
 ]
 
 const titles: Record<string, { crumb: string; title: string }> = {
   '/': { crumb: '总览', title: '免费模型' },
   '/sources': { crumb: '接入', title: '渠道' },
   '/gateway': { crumb: '本机服务', title: '网关' },
+  '/donate': { crumb: '支持', title: '支持一下' },
   '/settings': { crumb: '偏好', title: '设置' },
 }
 
