@@ -286,15 +286,17 @@ function createGateway({ service }) {
     })
   }
 
-  function stop() {
-    if (!server) {
-      service.patchGateway({ enabled: false })
-      return status()
+  /**
+   * persist=false 用于退出应用：只关监听，不把用户的“默认开启”改写成关闭。
+   * 界面上的手动关闭仍走默认的 persist=true。
+   */
+  function stop({ persist = true } = {}) {
+    if (server) {
+      server.close()
+      server = null
+      boundPort = 0
     }
-    server.close()
-    server = null
-    boundPort = 0
-    service.patchGateway({ enabled: false })
+    if (persist) service.patchGateway({ enabled: false })
     return status()
   }
 

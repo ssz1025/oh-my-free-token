@@ -8,10 +8,10 @@ export function Panel({ children, className = '' }: { children: ReactNode; class
 export function PanelHead({ title, extra }: { title: ReactNode; extra?: ReactNode }) {
   return (
     <div className="panel-hd">
-      <div className="panel-title">
-        <i className="bar" />
+      <h2 className="panel-title">
+        <i className="bar" aria-hidden="true" />
         {title}
-      </div>
+      </h2>
       {extra}
     </div>
   )
@@ -31,15 +31,17 @@ export function Stat({
   unit,
   foot,
   tone,
+  gem = false,
 }: {
   label: string
   value: string
   unit?: string
   foot?: ReactNode
   tone?: 'mint' | 'violet' | 'amber'
+  gem?: boolean
 }) {
   return (
-    <div className="stat">
+    <div className={`stat ${gem ? 'gem' : ''}`}>
       <div className="label">
         <span>{label}</span>
         {tone && <i style={{ width: 6, height: 6, borderRadius: 999, background: `var(--${tone})` }} />}
@@ -77,10 +79,10 @@ export function Ring({
         <defs>
           <linearGradient id={`g-${id}`} x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stopColor={color} />
-            <stop offset="100%" stopColor="#8a7cff" stopOpacity="0.85" />
+            <stop offset="100%" stopColor="var(--violet)" stopOpacity="0.85" />
           </linearGradient>
         </defs>
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth={stroke} />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--line)" strokeWidth={stroke} />
         <circle
           cx={size / 2}
           cy={size / 2}
@@ -144,12 +146,12 @@ export function AreaChart({
       <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
         <defs>
           <linearGradient id="area-produced" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#46e0b0" stopOpacity="0.30" />
-            <stop offset="100%" stopColor="#46e0b0" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--mint)" stopOpacity="0.30" />
+            <stop offset="100%" stopColor="var(--mint)" stopOpacity="0" />
           </linearGradient>
           <linearGradient id="area-used" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#8a7cff" stopOpacity="0.26" />
-            <stop offset="100%" stopColor="#8a7cff" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--violet)" stopOpacity="0.26" />
+            <stop offset="100%" stopColor="var(--violet)" stopOpacity="0" />
           </linearGradient>
         </defs>
 
@@ -158,8 +160,8 @@ export function AreaChart({
           const val = max * (1 - g)
           return (
             <g key={g}>
-              <line x1={padX} x2={w - padX} y1={gy} y2={gy} stroke="rgba(255,255,255,0.055)" strokeDasharray="3 5" />
-              <text x={padX - 10} y={gy + 3.5} textAnchor="end" fontSize="9.5" fill="#5d6577" fontFamily="var(--mono)">
+              <line x1={padX} x2={w - padX} y1={gy} y2={gy} stroke="var(--line)" strokeDasharray="3 5" />
+              <text x={padX - 10} y={gy + 3.5} textAnchor="end" fontSize="9.5" fill="var(--dim)" fontFamily="var(--mono)">
                 {val.toFixed(0)}
               </text>
             </g>
@@ -168,16 +170,16 @@ export function AreaChart({
 
         <path d={area('produced')} fill="url(#area-produced)" />
         <path d={area('used')} fill="url(#area-used)" />
-        <path d={path('produced')} fill="none" stroke="#46e0b0" strokeWidth="2" strokeLinecap="round" />
-        <path d={path('used')} fill="none" stroke="#8a7cff" strokeWidth="2" strokeLinecap="round" />
+        <path d={path('produced')} fill="none" stroke="var(--mint)" strokeWidth="2" strokeLinecap="round" />
+        <path d={path('used')} fill="none" stroke="var(--violet)" strokeWidth="2" strokeLinecap="round" />
 
         {data.map((d, i) => (
           <g key={d.label}>
-            <text x={x(i)} y={h - 8} textAnchor="middle" fontSize="10" fill="#5d6577">
+            <text x={x(i)} y={h - 8} textAnchor="middle" fontSize="10" fill="var(--dim)">
               {d.label}
             </text>
-            <circle cx={x(i)} cy={y(d.produced)} r={hover === i ? 4.2 : 2.6} fill="#46e0b0" />
-            <circle cx={x(i)} cy={y(d.used)} r={hover === i ? 4.2 : 2.6} fill="#8a7cff" />
+            <circle cx={x(i)} cy={y(d.produced)} r={hover === i ? 4.2 : 2.6} fill="var(--mint)" />
+            <circle cx={x(i)} cy={y(d.used)} r={hover === i ? 4.2 : 2.6} fill="var(--violet)" />
             <rect
               x={x(i) - 26}
               y={padTop}
@@ -201,7 +203,7 @@ export function AreaChart({
             padding: '7px 10px',
             borderRadius: 8,
             border: '1px solid var(--line-strong)',
-            background: 'rgba(12,14,18,0.96)',
+            background: 'var(--panel-solid)',
             fontSize: 11,
             pointerEvents: 'none',
             whiteSpace: 'nowrap',
@@ -214,8 +216,8 @@ export function AreaChart({
       )}
 
       <div className="legend" style={{ marginTop: -6 }}>
-        <span><i style={{ background: '#46e0b0' }} />月度 token 产出</span>
-        <span><i style={{ background: '#8a7cff' }} />成员实际消耗</span>
+        <span><i style={{ background: 'var(--mint)' }} />月度 token 产出</span>
+        <span><i style={{ background: 'var(--violet)' }} />成员实际消耗</span>
       </div>
     </div>
   )
@@ -251,7 +253,7 @@ export function Countdown({ deadline }: { deadline: string }) {
 export function BarRow({ label, value, max, suffix, tone }: { label: string; value: number; max: number; suffix: string; tone?: 'violet' }) {
   return (
     <div className="bar-row">
-      <span style={{ color: '#c4ccd9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={label}>
+      <span style={{ color: 'var(--text-soft)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={label}>
         {label}
       </span>
       <div className="bar-track">

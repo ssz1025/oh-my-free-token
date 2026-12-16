@@ -326,4 +326,137 @@ function summarizeFreeTokens(quotas = []) {
   }
 }
 
-module.exports = { CHANNEL_QUOTAS, GROQ_DAILY_TOKENS, parseRateLimits, normalizeModelMeta, paramsFromText, assessQuality, modelQuota, quotaForChannel, summarizeFreeTokens }
+/** 估算用口径：请求数换算成 token 时的平均单次消耗（输入 + 输出），以及每月按 30 天计。 */
+const DEFAULT_TOKENS_PER_REQUEST = 2000
+const DAYS_PER_MONTH = 30
+
+/** 按请求数限流的渠道：折算 token 前先把“每天可用请求数”写清楚。 */
+const REQUEST_DAILY_ESTIMATES = {
+  kilo: {
+    dailyRequests: 200 * 24,
+    label: '官方每 IP 200 次/小时 × 24 小时',
+    basis: 'official',
+  },
+  openrouter: {
+    dailyRequests: 50,
+    creditedDailyRequests: 1000,
+    label: '免费档 50 次/天（累计充值满 $10 后 1000 次/天）',
+    basis: 'official',
+  },
+  google: {
+    dailyRequests: 250,
+    label: '免费档单模型约 250 次/天（随模型和地区变化）',
+    basis: 'approx',
+  },
+}
+
+/** Groq 对话模型的官方每日 token 上限之和（不含 prompt-guard 分类模型）。 */
+function groqDailyTokenEstimate() {
+  return Object.entries(GROQ_DAILY_TOKENS)
+    .filter(([id]) => !/prompt-guard/i.test(id))
+    .reduce((sum, [, limit]) => sum + limit, 0)
+}
+
+/**
+ * 把所有免费渠道的额度折算成 token 估算。
+ *
+ * - 请求数限流的渠道：每天可用请求数 × 平均单次 tokens（默认 2000）折算；
+ * - token 限流的渠道：直接使用官方每日 token 上限；
+ * - 本机模型不设上游配额，OpenCode / 自定义端点未公开固定额度：列为“未计入”，
+ *   不硬编一个数字进合计。
+ */
+function estimateFreeTokens({ enabledIds = null, tokensPerRequest = DEFAULT_TOKENS_PER_REQUEST } = {}) {
+  const perRequest = Number.isFinite(tokensPerRequest) && tokensPerRequest > 0
+    ? Math.round(tokensPerRequest)
+    : DEFAULT_TOKENS_PER_REQUEST
+  const enabled = enabledIds instanceof Set ? enabledIds : null
+
+  const rows = Object.keys(CHANNEL_QUOTAS).map((id) => {
+    const isEnabled = enabled ? enabled.has(id) : true
+    if (id === 'groq') {
+      const dailyTokens = groqDailyTokenEstimate()
+      return {
+        id,
+        enabled: isEnabled,
+        mode: 'tokens',
+        included: true,
+        dailyRequests: null,
+        dailyTokens,
+        monthlyTokens: dailyTokens * DAYS_PER_MONTH,
+        creditedDailyTokens: null,
+        basis: 'official',
+        assumption: `官方限流表各对话模型 TPD 之和（约 ${dailyTokens.toLocaleString()} tokens/天）`,
+      }
+    }
+    if (id === 'ollama') {
+      return {
+        id,
+        enabled: isEnabled,
+        mode: 'local',
+        included: false,
+        dailyRequests: null,
+        dailyTokens: null,
+        monthlyTokens: null,
+        creditedDailyTokens: null,
+        basis: 'local',
+        assumption: '本机推理，无上游 token 配额，不计入合计',
+      }
+    }
+    const rule = REQUEST_DAILY_ESTIMATES[id]
+    if (rule) {
+      const dailyTokens = rule.dailyRequests * perRequest
+      const credited = rule.creditedDailyRequests ? rule.creditedDailyRequests * perRequest : null
+      return {
+        id,
+        enabled: isEnabled,
+        mode: 'requests',
+        included: true,
+        dailyRequests: rule.dailyRequests,
+        monthlyRequests: rule.dailyRequests * DAYS_PER_MONTH,
+        dailyTokens,
+        monthlyTokens: dailyTokens * DAYS_PER_MONTH,
+        creditedDailyTokens: credited,
+        creditedMonthlyTokens: credited === null ? null : credited * DAYS_PER_MONTH,
+        basis: rule.basis,
+        assumption: `${rule.label} × ${perRequest.toLocaleString()} tokens/次`,
+      }
+    }
+    return {
+      id,
+      enabled: isEnabled,
+      mode: 'unknown',
+      included: false,
+      dailyRequests: null,
+      dailyTokens: null,
+      monthlyTokens: null,
+      creditedDailyTokens: null,
+      basis: 'unknown',
+      assumption: `${CHANNEL_QUOTAS[id]?.note ?? '上游未公开固定额度'}，不计入合计`,
+    }
+  })
+
+  const sumDaily = (list) => list.reduce((sum, row) => sum + (row.dailyTokens ?? 0), 0)
+  const includedRows = rows.filter((row) => row.included)
+  const enabledRows = includedRows.filter((row) => row.enabled)
+  const dailyTokens = sumDaily(enabledRows)
+  const allDailyTokens = sumDaily(includedRows)
+  const creditedDaily = enabledRows.reduce((sum, row) => sum + (row.creditedDailyTokens ?? row.dailyTokens ?? 0), 0)
+
+  return {
+    tokensPerRequest: perRequest,
+    daysPerMonth: DAYS_PER_MONTH,
+    dailyTokens,
+    monthlyTokens: dailyTokens * DAYS_PER_MONTH,
+    creditedDailyTokens: creditedDaily,
+    creditedMonthlyTokens: creditedDaily * DAYS_PER_MONTH,
+    allDailyTokens,
+    allMonthlyTokens: allDailyTokens * DAYS_PER_MONTH,
+    includedChannels: includedRows.length,
+    enabledIncludedChannels: enabledRows.length,
+    excludedChannels: rows.length - includedRows.length,
+    rows,
+    note: `估算口径：按请求数限流的渠道按每次请求约 ${perRequest.toLocaleString()} tokens（输入+输出）折算，token 限流渠道取官方每日上限，每月按 ${DAYS_PER_MONTH} 天计；本机模型与未公开额度的渠道不计入合计。实际可用量受单次上下文长度、输出上限、限流窗口与上游策略影响，不是余额。`,
+  }
+}
+
+module.exports = { CHANNEL_QUOTAS, GROQ_DAILY_TOKENS, parseRateLimits, normalizeModelMeta, paramsFromText, assessQuality, modelQuota, quotaForChannel, summarizeFreeTokens, estimateFreeTokens }

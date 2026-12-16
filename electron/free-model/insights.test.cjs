@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { parseRateLimits, assessQuality, quotaForChannel, summarizeFreeTokens, normalizeModelMeta } = require('./insights.cjs')
+const { parseRateLimits, assessQuality, quotaForChannel, summarizeFreeTokens, normalizeModelMeta, estimateFreeTokens } = require('./insights.cjs')
 
 test('parseRateLimits reads Groq remaining minute tokens and daily requests', () => {
   const parsed = parseRateLimits(new Headers({
@@ -98,6 +98,29 @@ test('model metadata normalizes Kilo and OpenCode capability shapes without losi
   assert.equal(opencode.context, 200000)
   assert.equal(opencode.maxOutput, 32000)
   assert.equal(opencode.tools, true)
+})
+
+test('estimateFreeTokens converts request quotas and sums daily/monthly totals', () => {
+  const estimate = estimateFreeTokens({
+    enabledIds: new Set(['kilo', 'openrouter', 'groq', 'google', 'ollama', 'opencode', 'custom']),
+  })
+  const byId = Object.fromEntries(estimate.rows.map((row) => [row.id, row]))
+  assert.equal(byId.kilo.dailyTokens, 4800 * 2000)
+  assert.equal(byId.openrouter.dailyTokens, 50 * 2000)
+  assert.equal(byId.openrouter.creditedDailyTokens, 1000 * 2000)
+  assert.equal(byId.groq.dailyTokens, 800000)
+  assert.equal(byId.google.dailyTokens, 250 * 2000)
+  assert.equal(byId.ollama.dailyTokens, null)
+  assert.equal(byId.opencode.dailyTokens, null)
+  assert.equal(byId.custom.dailyTokens, null)
+  assert.equal(estimate.dailyTokens, 11000000)
+  assert.equal(estimate.monthlyTokens, 330000000)
+  assert.equal(estimate.enabledIncludedChannels, 4)
+  assert.equal(estimate.excludedChannels, 3)
+
+  const onlyKilo = estimateFreeTokens({ enabledIds: new Set(['kilo']) })
+  assert.equal(onlyKilo.dailyTokens, 9600000)
+  assert.equal(onlyKilo.allDailyTokens, 11000000)
 })
 
 test('free token summary refuses to add unlike request and token quotas', () => {

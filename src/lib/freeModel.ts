@@ -91,6 +91,9 @@ export type ModelHealth = {
   recentSuccess: number
   recentCount: number
   availability: number | null
+  availability7d?: number | null
+  weekCount?: number
+  avgLatencyMs?: number
   consecutiveFailures: number
 }
 
@@ -120,6 +123,7 @@ export type ModelRow = {
   quality?: Quality
   health?: ModelHealth | null
   quota?: ModelQuota
+  pingMs?: number | null
   free: boolean
   auto?: boolean
   candidates?: number
@@ -190,8 +194,40 @@ export type QuotaView = {
   requestScope?: string
 }
 
+export type TokenEstimateRow = {
+  id: string
+  enabled: boolean
+  mode: 'requests' | 'tokens' | 'local' | 'unknown'
+  included: boolean
+  dailyRequests: number | null
+  monthlyRequests?: number
+  dailyTokens: number | null
+  monthlyTokens: number | null
+  creditedDailyTokens: number | null
+  creditedMonthlyTokens?: number | null
+  basis: 'official' | 'approx' | 'local' | 'unknown'
+  assumption: string
+}
+
+export type TokenEstimate = {
+  tokensPerRequest: number
+  daysPerMonth: number
+  dailyTokens: number
+  monthlyTokens: number
+  creditedDailyTokens: number
+  creditedMonthlyTokens: number
+  allDailyTokens: number
+  allMonthlyTokens: number
+  includedChannels: number
+  enabledIncludedChannels: number
+  excludedChannels: number
+  rows: TokenEstimateRow[]
+  note: string
+}
+
 export type Insights = {
   quotas: QuotaView[]
+  estimate: TokenEstimate
   summary: {
     fixedTokenTotal: number | null
     remainingTokens: number | null
@@ -300,6 +336,7 @@ export type FreeBridge = {
     message?: string
   }>
   onDelta: (handler: (payload: { requestId: string; text: string; kind?: 'content' | 'reasoning' }) => void) => () => void
+  onGatewayReady: (handler: (payload: { url: string; port: number }) => void) => () => void
 }
 
 export function bridge(): FreeBridge | null {
@@ -311,6 +348,21 @@ const EMPTY_USAGE_BUCKET: UsageBucket = { input: 0, output: 0, cached: 0, reques
 
 export const EMPTY_INSIGHTS: Insights = {
   quotas: [],
+  estimate: {
+    tokensPerRequest: 2000,
+    daysPerMonth: 30,
+    dailyTokens: 0,
+    monthlyTokens: 0,
+    creditedDailyTokens: 0,
+    creditedMonthlyTokens: 0,
+    allDailyTokens: 0,
+    allMonthlyTokens: 0,
+    includedChannels: 0,
+    enabledIncludedChannels: 0,
+    excludedChannels: 0,
+    rows: [],
+    note: '按请求数限流的渠道折算成 token 估算，实际可用量受上游限流与单次上下文影响。',
+  },
   summary: {
     fixedTokenTotal: null,
     remainingTokens: null,

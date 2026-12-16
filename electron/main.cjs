@@ -39,6 +39,8 @@ function createWindow() {
   } else {
     win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   }
+
+  return win
 }
 
 function registerFreeModelIpc() {
@@ -162,17 +164,38 @@ function registerFreeModelIpc() {
   })
 }
 
+/**
+ * 首屏渲染完成后再拉起网关：端口监听不参与启动关键路径，
+ * 起来之后再把实际地址推给界面，用于“本地网关已开启”的提示。
+ */
+function startGatewayAfterPaint(win) {
+  const kick = () => {
+    gateway.start()
+      .then((status) => {
+        if (!status.running || win.isDestroyed()) return
+        win.webContents.send('free:gateway:ready', { url: status.url, port: status.port })
+      })
+      .catch(() => {})
+  }
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', kick)
+  } else {
+    kick()
+  }
+}
+
 app.whenReady().then(() => {
   freeModel = createFreeModelService({ dataDir: path.join(app.getPath('userData'), 'free-model') })
   gateway = createGateway({ service: freeModel })
   registerFreeModelIpc()
-  if (freeModel.gatewaySettings().enabled) {
-    gateway.start().catch(() => {})
-  }
-  createWindow()
+  const win = createWindow()
+  if (freeModel.gatewaySettings().enabled) startGatewayAfterPaint(win)
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (BrowserWindow.getAllWindows().length === 0) {
+      const next = createWindow()
+      if (freeModel.gatewaySettings().enabled) startGatewayAfterPaint(next)
+    }
   })
 })
 
@@ -181,6 +204,6 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
-  gateway?.stop()
+  gateway?.stop({ persist: false })
   freeModel?.dispose()
 })

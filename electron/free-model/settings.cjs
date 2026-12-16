@@ -13,6 +13,8 @@ const { CHANNELS } = require('./providers.cjs')
 const { DEFAULT_ALIAS } = require('./router.cjs')
 
 const FILE = 'free-model.json'
+// v2：本地网关改为默认开启。老配置升级时跟随新默认，之后尊重用户在界面里的关闭选择。
+const CONFIG_VERSION = 2
 
 function blankChannel(channel) {
   return {
@@ -30,9 +32,9 @@ function defaults() {
   const channels = {}
   for (const channel of CHANNELS) channels[channel.id] = blankChannel(channel)
   return {
-    version: 1,
+    version: CONFIG_VERSION,
     channels,
-    gateway: { enabled: false, port: 8788, keys: [] },
+    gateway: { enabled: true, port: 8788, keys: [] },
     contract: { version: '', importedAt: 0 },
     router: { alias: DEFAULT_ALIAS, models: [], ratings: {} },
     sessionSeed: crypto.randomUUID(),
@@ -90,7 +92,7 @@ function normalizeGateway(gateway) {
     keys.push({ id: crypto.randomUUID(), label: '默认密钥', key: saved.key, createdAt: Date.now(), expiresAt: 0 })
   }
   return {
-    enabled: Boolean(saved.enabled),
+    enabled: typeof saved.enabled === 'boolean' ? saved.enabled : true,
     port: Number(saved.port) || 8788,
     keys,
   }
@@ -103,6 +105,9 @@ function merge(base, saved) {
     next.channels[id] = { ...(base.channels[id] ?? blankChannel({})), ...value }
   }
   next.gateway = normalizeGateway(saved?.gateway ?? base.gateway)
+  // 老版本没有“默认开启”的语义，升级时按新默认打开一次。
+  if (!saved || Number(saved.version ?? 1) < CONFIG_VERSION) next.gateway.enabled = true
+  next.version = CONFIG_VERSION
   next.contract = { ...base.contract, ...(saved?.contract ?? {}) }
   next.router = normalizeRouter(saved?.router ?? base.router)
   return next

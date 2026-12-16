@@ -11,7 +11,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const FILE = 'free-health.json'
-const HISTORY_LIMIT = 8
+const HISTORY_LIMIT = 60
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 function readJson(file) {
   try {
@@ -44,6 +45,7 @@ function createHealthLedger(dataDir) {
     version: 1,
     models: saved?.models && typeof saved.models === 'object' ? saved.models : {},
     quotas: saved?.quotas && typeof saved.quotas === 'object' ? saved.quotas : {},
+    pings: saved?.pings && typeof saved.pings === 'object' ? saved.pings : {},
   }
   let timer = null
 
@@ -69,6 +71,13 @@ function createHealthLedger(dataDir) {
     if (!row) return null
     const recent = Array.isArray(row.recent) ? row.recent : []
     const successes = recent.filter((item) => item.state === 'ok').length
+    const weekStart = Date.now() - WEEK_MS
+    const weekEvents = recent.filter((item) => Number(item.at) >= weekStart)
+    const weekSuccess = weekEvents.filter((item) => item.state === 'ok').length
+    const okLatencies = recent.filter((item) => item.state === 'ok' && item.latencyMs > 0)
+    const avgLatencyMs = okLatencies.length
+      ? Math.round(okLatencies.reduce((sum, item) => sum + item.latencyMs, 0) / okLatencies.length)
+      : 0
     let consecutiveFailures = 0
     for (const item of recent) {
       if (item.state === 'ok' || item.state === 'empty') break
@@ -80,6 +89,9 @@ function createHealthLedger(dataDir) {
       recentSuccess: successes,
       recentCount: recent.length,
       availability: recent.length ? successes / recent.length : null,
+      availability7d: weekEvents.length ? weekSuccess / weekEvents.length : null,
+      weekCount: weekEvents.length,
+      avgLatencyMs,
       consecutiveFailures,
     }
   }
@@ -133,10 +145,19 @@ function createHealthLedger(dataDir) {
     quota(channel) {
       return state.quotas[channel] ?? null
     },
+    recordPing(channel, latencyMs, at = Date.now()) {
+      if (!channel || !Number.isFinite(latencyMs)) return
+      state.pings[channel] = { channel, latencyMs: Math.max(0, Math.round(latencyMs)), at }
+      schedule()
+    },
+    ping(channel) {
+      return state.pings[channel] ?? null
+    },
     snapshot() {
       return {
         models: Object.fromEntries(Object.keys(state.models).map((key) => [key, model(key)])),
         quotas: { ...state.quotas },
+        pings: { ...state.pings },
         file,
       }
     },

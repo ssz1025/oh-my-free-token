@@ -33,5 +33,10 @@ contextBridge.exposeInMainWorld('poolToken', {
       ipcRenderer.on('free:delta', listener)
       return () => ipcRenderer.removeListener('free:delta', listener)
     },
+    onGatewayReady: (handler) => {
+      const listener = (_event, payload) => handler(payload)
+      ipcRenderer.on('free:gateway:ready', listener)
+      return () => ipcRenderer.removeListener('free:gateway:ready', listener)
+    },
   },
 })

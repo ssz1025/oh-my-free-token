@@ -14,7 +14,7 @@ const wire = require('./wire.cjs')
 const { createSettings } = require('./settings.cjs')
 const { createUsageLedger, estimateTokens } = require('./usage.cjs')
 const { createHealthLedger, failureState } = require('./health.cjs')
-const { parseRateLimits, normalizeModelMeta, assessQuality, modelQuota, quotaForChannel, summarizeFreeTokens } = require('./insights.cjs')
+const { parseRateLimits, normalizeModelMeta, assessQuality, modelQuota, quotaForChannel, summarizeFreeTokens, estimateFreeTokens } = require('./insights.cjs')
 const autoRoute = require('./router.cjs')
 
 const LISTING_TTL_MS = 10 * 60 * 1000
@@ -87,11 +87,13 @@ function createFreeModelService({ dataDir }) {
 
     const picker = pickers[channel.modelPicker] ?? pickers.any
     const session = channel.wire === 'anon' ? wire.mintSession(`${settings.sessionSeed()}:list`) : undefined
+    const pingStarted = Date.now()
     try {
       const { payload, headers } = await httpJson(joinUrl(channel.baseUrl, channel.modelsPath), {
         headers: headersFor(channel, { stream: false, session }),
         timeoutMs: 15000,
       })
+      health.recordPing(channel.id, Date.now() - pingStarted)
       const quotaObservation = parseRateLimits(headers)
       if (quotaObservation) health.recordQuota(channel.id, quotaObservation)
       const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : []
@@ -155,6 +157,7 @@ function createFreeModelService({ dataDir }) {
       }
       const listed = await listModels(live, { force })
       if (listed.error) warnings.push({ channel: channel.id, message: `${channel.label}：${listed.error}` })
+      const pingMs = health.ping(channel.id)?.latencyMs ?? null
       for (const model of listed.models) {
         rows.push({
           key: `${channel.id}/${model.id}`,
@@ -173,6 +176,7 @@ function createFreeModelService({ dataDir }) {
           quality: assessQuality({ id: model.id, ...model }),
           health: health.model(`${channel.id}/${model.id}`),
           quota: modelQuota(channel.id, model.id, todayModels[`${channel.id}/${model.id}`]),
+          pingMs,
           free: true,
         })
       }
@@ -554,8 +558,11 @@ function createFreeModelService({ dataDir }) {
 
   function insights() {
     const windows = usage.windowStats()
+    const enabledIds = new Set(
+      CHANNELS.filter((channel) => settings.channel(channel.id)?.enabled).map((channel) => channel.id),
+    )
     const quotas = CHANNELS
-      .filter((channel) => settings.channel(channel.id)?.enabled)
+      .filter((channel) => enabledIds.has(channel.id))
       .map((channel) => {
         const channelWindows = windows.byChannel[channel.id] ?? {}
         return quotaForChannel(channel.id, {
@@ -566,6 +573,7 @@ function createFreeModelService({ dataDir }) {
       })
     return {
       quotas,
+      estimate: estimateFreeTokens({ enabledIds }),
       summary: summarizeFreeTokens(quotas),
       windows,
       health: health.snapshot(),
