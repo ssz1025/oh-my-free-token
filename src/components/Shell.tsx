@@ -3,15 +3,17 @@ import { useEffect, type ReactNode } from 'react'
 import { useTheme } from '../lib/theme'
 
 const nav = [
-  { to: '/', label: '免费模型控制台', idx: '01', end: true },
+  { to: '/', label: '免费模型', idx: '01', end: true },
   { to: '/sources', label: '渠道', idx: '02', end: false },
-  { to: '/settings', label: '网关密钥', idx: '03', end: false },
+  { to: '/gateway', label: '网关', idx: '03', end: false },
+  { to: '/settings', label: '设置', idx: '04', end: false },
 ]
 
 const titles: Record<string, { crumb: string; title: string }> = {
-  '/': { crumb: 'FREE TOKENS', title: '控制台' },
-  '/sources': { crumb: 'SOURCES', title: '渠道' },
-  '/settings': { crumb: 'GATEWAY KEYS', title: '网关密钥' },
+  '/': { crumb: '总览', title: '免费模型' },
+  '/sources': { crumb: '接入', title: '渠道' },
+  '/gateway': { crumb: '本机服务', title: '网关' },
+  '/settings': { crumb: '偏好', title: '设置' },
 }
 
 function ThemeIcon({ kind }: { kind: 'sun' | 'moon' }) {
@@ -51,20 +53,58 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => root.removeEventListener('pointermove', onMove)
   }, [])
 
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const root = document.querySelector<HTMLElement>('.content')
+    if (!root || !('IntersectionObserver' in window)) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          entry.target.classList.add('is-in')
+          io.unobserve(entry.target)
+        }
+      },
+      { root, rootMargin: '0px 0px -6% 0px', threshold: 0.04 },
+    )
+    let frame = 0
+    const scan = () => {
+      root.querySelectorAll<HTMLElement>('.page > *:not(.is-in)').forEach((el) => {
+        el.classList.add('reveal-item')
+        io.observe(el)
+      })
+    }
+    const schedule = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        scan()
+      })
+    }
+    scan()
+    const mo = new MutationObserver(schedule)
+    mo.observe(root, { childList: true, subtree: true })
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      mo.disconnect()
+      io.disconnect()
+    }
+  }, [pathname])
+
   return (
     <>
       <div className="ambient-mesh" aria-hidden="true" />
       <div className="shell">
         <aside className="sidebar">
           <div className="brand">
-            <div className="brand-mark">T</div>
+            <div className="brand-mark">池</div>
             <div className="brand-text">
-              <div className="brand-name">拼Token</div>
-              <div className="brand-sub">FREE TOKEN HUB</div>
+              <div className="brand-name">免费模型池</div>
+              <div className="brand-sub">本机免费额度网关</div>
             </div>
           </div>
 
-          <div className="nav-label">Workspace</div>
+          <div className="nav-label">主要功能</div>
           {nav.map((item) => (
             <NavLink
               key={item.to}
@@ -80,19 +120,19 @@ export function Shell({ children }: { children: ReactNode }) {
 
           <div className="nav-label">数据边界</div>
           <div className="sidebar-note">
-            上游额度分别计算
+            各家额度分别计算
             <br />
-            上下文 ≠ 剩余 token
+            上下文长度不等于余额
             <br />
-            健康记录只存本机
+            健康与用量只存本机
           </div>
 
           <div className="sidebar-foot">
-            LOCAL FIRST · LOOPBACK ONLY
+            仅本机运行 · 只监听回环地址
             <br />
-            NO CROWDFUNDING DATA
+            所有请求直连上游
             <br />
-            <span style={{ color: 'var(--dim)' }}>POOLTOKEN · v1.0.0</span>
+            <span style={{ color: 'var(--dim)' }}>版本 v1.0.0</span>
           </div>
         </aside>
 
@@ -118,7 +158,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 <span className="tt-icon tt-moon"><ThemeIcon kind="moon" /></span>
                 <span className="tt-knob" />
               </button>
-              <div className="avatar">PT</div>
+              <div className="avatar">池</div>
             </div>
           </header>
           <main className="content">{children}</main>

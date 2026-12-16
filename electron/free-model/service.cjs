@@ -145,18 +145,37 @@ function createFreeModelService({ dataDir }) {
 
   async function catalog({ force = false } = {}) {
     const rows = []
+    const channels = []
     const warnings = []
     const todayModels = usage.windowStats().byModel
     for (const channel of CHANNELS) {
       const state = settings.channel(channel.id)
-      if (!state?.enabled) continue
       const live = channelConfig(channel)
-      if (missingBase(live) || missingKey(live)) {
-        warnings.push({ channel: channel.id, message: `${channel.label}：${missingBase(live) ? '缺少 Base URL' : '缺少 API Key'}` })
+      const ready = !missingBase(live) && !missingKey(live)
+      // 每个渠道都带回状态，界面才能把 7 个渠道完整列出来（包括尚未配置的）。
+      const info = {
+        id: channel.id,
+        label: channel.label,
+        kind: channel.kind,
+        enabled: Boolean(state?.enabled),
+        ready,
+        status: ready ? 'unknown' : 'unconfigured',
+        error: ready ? '' : missingBase(live) ? '还没有填写 Base URL' : '还没有填写 API Key',
+        modelCount: 0,
+      }
+      channels.push(info)
+      // 已启用的渠道必须列出；未启用的渠道只要免密/本机/已填 Key，也列出来供体检和启用前评估。
+      if (!state?.enabled && !ready) continue
+      if (!ready) {
+        warnings.push({ channel: channel.id, message: `${channel.label}：${info.error}` })
         continue
       }
       const listed = await listModels(live, { force })
-      if (listed.error) warnings.push({ channel: channel.id, message: `${channel.label}：${listed.error}` })
+      info.status = listed.status
+      info.error = listed.error ?? ''
+      info.modelCount = listed.models.length
+      // 未启用渠道的失败只挂在渠道分组上，不打扰全局告警。
+      if (listed.error && state?.enabled) warnings.push({ channel: channel.id, message: `${channel.label}：${listed.error}` })
       const pingMs = health.ping(channel.id)?.latencyMs ?? null
       for (const model of listed.models) {
         rows.push({
@@ -177,6 +196,7 @@ function createFreeModelService({ dataDir }) {
           health: health.model(`${channel.id}/${model.id}`),
           quota: modelQuota(channel.id, model.id, todayModels[`${channel.id}/${model.id}`]),
           pingMs,
+          enabled: Boolean(state?.enabled),
           free: true,
         })
       }
@@ -194,7 +214,7 @@ function createFreeModelService({ dataDir }) {
       auto: true,
       candidates: candidates.length,
     })
-    return { models: rows, warnings, at: Date.now() }
+    return { models: rows, channels, warnings, at: Date.now() }
   }
 
   async function resolve(modelKey) {
@@ -216,9 +236,9 @@ function createFreeModelService({ dataDir }) {
     throw new UpstreamError(`没有找到模型 "${text}"，请先确认对应渠道已启用`, CODE.model)
   }
 
-  function assertUsable(channel) {
+  function assertUsable(channel, { allowDisabled = false } = {}) {
     const state = settings.channel(channel.id)
-    if (!state?.enabled) throw new UpstreamError(`渠道 ${channel.label} 未启用`, CODE.config)
+    if (!state?.enabled && !allowDisabled) throw new UpstreamError(`渠道 ${channel.label} 未启用`, CODE.config)
     if (missingBase(channel)) throw new UpstreamError(`渠道 ${channel.label} 还没有填写 Base URL`, CODE.config)
     if (missingKey(channel)) throw new UpstreamError(`渠道 ${channel.label} 需要 API Key`, CODE.config)
     if (channel.wire === 'anon' && channel.requiresContract && !contract) {
@@ -252,9 +272,9 @@ function createFreeModelService({ dataDir }) {
   }
 
   /** 单次对话：发给指定渠道的指定模型，成功或失败都记一笔账。 */
-  async function attemptChat({ channel, modelId }, request, messages) {
+  async function attemptChat({ channel, modelId, allowDisabled = false }, request, messages) {
     const started = Date.now()
-    assertUsable(channel)
+    assertUsable(channel, { allowDisabled })
     const stream = request.stream !== false
     const session = channel.wire === 'anon'
       ? wire.mintSession(`${settings.sessionSeed()}:${request.sessionId ?? 'global'}`)
@@ -488,7 +508,8 @@ function createFreeModelService({ dataDir }) {
 
   /** 对一个真实模型发最小非流式请求；清单探测不能证明它能生成内容。 */
   async function probeModel(key) {
-    const target = await resolve(key)
+    // 体检只看上游能否生成，不受渠道开关影响；开关只决定网关是否走它。
+    const target = { ...(await resolve(key)), allowDisabled: true }
     const started = Date.now()
     try {
       const toolProbe = /scaledown\/toolcall/i.test(key)

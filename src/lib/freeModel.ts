@@ -124,13 +124,26 @@ export type ModelRow = {
   health?: ModelHealth | null
   quota?: ModelQuota
   pingMs?: number | null
+  enabled?: boolean
   free: boolean
   auto?: boolean
   candidates?: number
 }
 
+export type CatalogChannel = {
+  id: string
+  label: string
+  kind: ChannelKind
+  enabled: boolean
+  ready: boolean
+  status: string
+  error: string
+  modelCount: number
+}
+
 export type Catalog = {
   models: ModelRow[]
+  channels: CatalogChannel[]
   warnings: { channel: string; message: string }[]
   at: number
 }

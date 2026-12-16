@@ -93,7 +93,7 @@ export default function Sources() {
           <div className="kicker">渠道说明</div>
         <h1 className="title" style={{ marginTop: 10 }}>每个 token 是谁给的，写在这里</h1>
         <p className="desc" style={{ marginTop: 8, maxWidth: 780 }}>
-          拼Token 本身不生产模型。免费额度全部来自下面这些上游，应用只做三件事：把请求按上游要求的形状发出去、
+          本应用本身不生产模型。免费额度全部来自下面这些上游，只做三件事：把请求按上游要求的形状发出去、
           把回来的 token 记在本机账本里、把结果转发给调用方。任何一条渠道的免费政策变化，都会原样反映到这一页和用量曲线里。
         </p>
         </div>

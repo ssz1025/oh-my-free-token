@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Panel, PanelHead } from '../components/ui'
 import { bridge, tokens, unavailable, type Snapshot, type UsageSummary } from '../lib/freeModel'
+import { useTheme } from '../lib/theme'
 
 const EMPTY_BUCKET = { input: 0, output: 0, cached: 0, requests: 0, failed: 0, estimated: 0 }
 const EMPTY_USAGE: UsageSummary = {
@@ -13,40 +14,16 @@ const EMPTY_USAGE: UsageSummary = {
   recent: [],
 }
 
-const DAY = 86_400_000
-const EXPIRY_OPTIONS = [
-  { value: 0, label: '永久' },
-  { value: 7, label: '7 天' },
-  { value: 30, label: '30 天' },
-  { value: 90, label: '90 天' },
-  { value: 365, label: '365 天' },
-]
-
-const DATE_FORMAT = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-})
-
-function maskKey(key: string) {
-  if (!key) return '—'
-  return key.length > 14 ? `${key.slice(0, 10)}••••${key.slice(-4)}` : key
-}
-
-function fmtDate(ts: number) {
-  return DATE_FORMAT.format(new Date(ts))
-}
+const VERSION = 'v1.0.0'
 
 export default function Settings() {
   const api = useMemo(() => bridge(), [])
+  const { theme, toggle } = useTheme()
   const [snapshot, setSnapshot] = useState<Snapshot>(unavailable)
   const [usage, setUsage] = useState<UsageSummary>(EMPTY_USAGE)
-  const [label, setLabel] = useState('')
-  const [expiryDays, setExpiryDays] = useState(0)
   const [copied, setCopied] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState('')
-  const [confirm, setConfirm] = useState<{ id: string; action: 'rotate' | 'delete' } | null>(null)
+  const [note, setNote] = useState('')
+  const [confirmReset, setConfirmReset] = useState(false)
 
   const reload = useCallback(async () => {
     if (!api) return
@@ -60,10 +37,10 @@ export default function Settings() {
   }, [reload])
 
   useEffect(() => {
-    if (!confirm) return undefined
-    const timer = setTimeout(() => setConfirm(null), 5000)
+    if (!confirmReset) return undefined
+    const timer = setTimeout(() => setConfirmReset(false), 5000)
     return () => clearTimeout(timer)
-  }, [confirm])
+  }, [confirmReset])
 
   const copy = async (text: string, tag: string) => {
     try {
@@ -71,257 +48,187 @@ export default function Settings() {
       setCopied(tag)
       setTimeout(() => setCopied(''), 1500)
     } catch {
-      setError('剪贴板不可用，请手动选中复制')
+      setNote('剪贴板不可用，请手动选中复制')
     }
   }
 
-  const create = async () => {
+  const resetUsage = async () => {
     if (!api) return
-    setBusy('create')
-    try {
-      const expiresAt = expiryDays > 0 ? Date.now() + expiryDays * DAY : 0
-      setSnapshot(await api.createKey(label.trim(), expiresAt))
-      setLabel('')
-      setError('')
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setBusy('')
-    }
+    setConfirmReset(false)
+    setUsage(await api.resetUsage())
+    setNote('本机用量账本已清空，上游额度不受影响。')
   }
 
-  const setExpiry = async (id: string, days: number) => {
-    if (!api) return
-    const expiresAt = days > 0 ? Date.now() + days * DAY : 0
-    setSnapshot(await api.setKeyExpiry(id, expiresAt))
-  }
-
-  const rotate = async (id: string) => {
-    if (!api) return
-    setSnapshot(await api.rotateKey(id))
-  }
-
-  const remove = async (id: string) => {
-    if (!api) return
-    try {
-      setSnapshot(await api.deleteKey(id))
-      setError('')
-    } catch (err) {
-      setError((err as Error).message)
-    }
-  }
-
-  const baseUrl = snapshot.gatewayRuntime.url || snapshot.gateway.url || `http://127.0.0.1:${snapshot.gateway.port}/v1`
-  const now = Date.now()
-
-  if (!api) {
-    return (
-      <div className="page">
-        <div className="page-head">
-          <div>
-            <div className="kicker">设置</div>
-            <h1 className="title" style={{ marginTop: 10 }}>密钥与过期时间</h1>
-            <p className="desc" style={{ marginTop: 8, maxWidth: 720 }}>
-              本地网关的每一把密钥对应一个调用方，到期立即失效。当前是网页预览，密钥由主进程保管，需在桌面应用中管理。
-            </p>
-          </div>
-          <span className="badge amber">未连接主进程</span>
-        </div>
-      </div>
-    )
-  }
+  const settingsFile = snapshot.settingsFile || 'userData/free-model/free-model.json'
+  const usageFile = snapshot.usageFile || 'userData/free-model/free-usage.json'
+  const usedTokens = usage.totals.input + usage.totals.output
+  const totalRequests = usage.totals.requests
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <div className="kicker">设置</div>
-        <h1 className="title" style={{ marginTop: 10 }}>密钥与过期时间</h1>
-        <p className="desc" style={{ marginTop: 8, maxWidth: 760 }}>
-          本地网关的每一把密钥对应一个调用方。到期后该密钥立即失效并返回 401，
-          需要重新发放或改成永久；至少保留一把，否则网关开着也没人能用。
-        </p>
+          <h1 className="title" style={{ marginTop: 10 }}>本机偏好与数据</h1>
+          <p className="desc" style={{ marginTop: 8, maxWidth: 760 }}>
+            外观、本机文件位置与用量账本都在这里管理。所有设置只作用于这台机器，
+            不会上传，也不影响上游渠道的免费额度规则。
+          </p>
         </div>
+        <span className={`badge ${api ? 'mint' : 'amber'}`}>{api ? '本机主进程已连接' : '未连接主进程'}</span>
       </div>
 
       <Panel>
         <PanelHead
-          title="网关密钥"
-          extra={<span className={`badge ${snapshot.gatewayRuntime.running ? 'mint' : 'grey'}`}>{snapshot.gatewayRuntime.running ? '网关运行中' : '网关已关闭'}</span>}
+          title="外观主题"
+          extra={<span className={`badge ${theme === 'dark' ? 'violet' : 'mint'}`}>{theme === 'dark' ? '暗色' : '亮色'}</span>}
         />
-        <div className="panel-body" style={{ paddingTop: 12 }}>
-          <form
-            className="key-create"
-            style={{ borderRadius: 10, border: '1px solid var(--line)', marginBottom: 12 }}
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (busy !== 'create') void create()
-            }}
-          >
-            <input
-              className="input"
-              name="key-label"
-              aria-label="密钥标识"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="标识，例如 codex-cli / 手机端 / 同事小王…"
-              value={label}
-              onChange={(event) => {
-                setLabel(event.target.value)
-                setError('')
+        <div className="panel-body" style={{ paddingTop: 10 }}>
+          <p className="desc" style={{ margin: '0 0 12px', maxWidth: 760 }}>
+            切换后立即生效，并记住到本机。系统开启「减少动态效果」时不播放过渡动画。
+          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className={`btn small ${theme === 'light' ? 'primary' : 'ghost'}`}
+              aria-pressed={theme === 'light'}
+              onClick={() => {
+                if (theme !== 'light') toggle()
               }}
-            />
-            <select
-              className="select"
-              aria-label="密钥有效期"
-              value={expiryDays}
-              onChange={(event) => setExpiryDays(Number(event.target.value))}
             >
-              {EXPIRY_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>有效期 {option.label}</option>
-              ))}
-            </select>
-            <button type="submit" className="btn primary small" disabled={busy === 'create'}>
-              {busy === 'create' ? '创建中…' : '新建密钥'}
+              亮色
             </button>
-          </form>
-
-          <div className="table-scroll">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th style={{ paddingLeft: 0 }}>标识</th>
-                  <th>密钥</th>
-                  <th>创建</th>
-                  <th>过期</th>
-                  <th>累计 tokens</th>
-                  <th style={{ textAlign: 'right', paddingRight: 0 }}>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {snapshot.gateway.keys.map((entry) => {
-                  const expired = entry.expiresAt > 0 && entry.expiresAt <= now
-                  const left = entry.expiresAt > 0 ? Math.ceil((entry.expiresAt - now) / DAY) : 0
-                  const bucket = usage.byKey[entry.id]
-                  const total = bucket ? bucket.input + bucket.output : 0
-                  const pending = confirm?.id === entry.id ? confirm : null
-                  return (
-                    <tr key={entry.id}>
-                      <td style={{ paddingLeft: 0 }}>
-                        <div style={{ fontSize: 12.5, color: 'var(--text-soft)' }}>{entry.label}</div>
-                        <div className="mono" style={{ fontSize: 10, color: 'var(--dim)' }}>{entry.id.slice(0, 8)}</div>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <code className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>{maskKey(entry.key)}</code>
-                          <button type="button" className="btn ghost small" onClick={() => void copy(entry.key, entry.id)}>
-                            {copied === entry.id ? '已复制' : '复制'}
-                          </button>
-                        </div>
-                      </td>
-                      <td style={{ fontSize: 11.5, color: 'var(--muted)' }}>{fmtDate(entry.createdAt)}</td>
-                      <td>
-                        <div style={{ display: 'grid', gap: 4 }}>
-                          <span className={`badge ${expired ? 'danger' : entry.expiresAt > 0 && left <= 3 ? 'amber' : 'grey'}`}>
-                            {entry.expiresAt === 0 ? '永久' : expired ? '已过期' : `${fmtDate(entry.expiresAt)} · 剩 ${left} 天`}
-                          </span>
-                          <select
-                            className="select"
-                            aria-label={`调整 ${entry.label} 的有效期`}
-                            style={{ height: 26, minWidth: 120 }}
-                            value={-2}
-                            onChange={(event) => {
-                              const days = Number(event.target.value)
-                              if (days === -1) {
-                                if (entry.expiresAt !== 0) void setExpiry(entry.id, 0)
-                                return
-                              }
-                              if (days > 0) void setExpiry(entry.id, days)
-                            }}
-                          >
-                            <option value={-2} disabled>{entry.expiresAt === 0 ? '设置为…' : '续期…'}</option>
-                            {EXPIRY_OPTIONS.filter((option) => option.value > 0).map((option) => (
-                              <option key={option.value} value={option.value}>{option.label}</option>
-                            ))}
-                            <option value={-1}>改为永久</option>
-                          </select>
-                        </div>
-                      </td>
-                      <td className="num" style={{ fontSize: 12, color: total > 0 ? 'var(--mint)' : 'var(--dim)' }}>
-                        {tokens(total)}
-                        {bucket ? <div style={{ fontSize: 10, color: 'var(--dim)' }}>{bucket.requests} 次</div> : null}
-                      </td>
-                      <td style={{ textAlign: 'right', paddingRight: 0 }}>
-                        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                          {pending ? (
-                            <>
-                              <button
-                                type="button"
-                                className="btn danger small"
-                                onClick={() => {
-                                  setConfirm(null)
-                                  if (pending.action === 'rotate') void rotate(entry.id)
-                                  else void remove(entry.id)
-                                }}
-                              >
-                                {pending.action === 'rotate' ? '确认换一把' : '确认删除'}
-                              </button>
-                              <button type="button" className="btn ghost small" onClick={() => setConfirm(null)}>取消</button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                className="btn ghost small"
-                                title="换一把后旧密钥立即失效，调用方需要更新"
-                                onClick={() => setConfirm({ id: entry.id, action: 'rotate' })}
-                              >
-                                换一把
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost small"
-                                onClick={() => setConfirm({ id: entry.id, action: 'delete' })}
-                              >
-                                删除
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+            <button
+              type="button"
+              className={`btn small ${theme === 'dark' ? 'primary' : 'ghost'}`}
+              aria-pressed={theme === 'dark'}
+              onClick={() => {
+                if (theme !== 'dark') toggle()
+              }}
+            >
+              暗色
+            </button>
           </div>
-
-          {snapshot.gateway.keys.length === 0 && (
-            <div style={{ fontSize: 12, color: 'var(--dim)', padding: '10px 0' }}>
-              还没有密钥。开启网关时会自动生成一把，也可以在上面新建。
-            </div>
-          )}
-          {error && <div style={{ fontSize: 11.5, color: 'var(--amber)', marginTop: 10 }} role="alert">{error}</div>}
-          <span className="sr-only" role="status" aria-live="polite">{copied ? '已复制到剪贴板' : ''}</span>
         </div>
       </Panel>
 
       <Panel>
-        <PanelHead title="网关地址" extra={<Link className="btn ghost small" to="/free">返回免费模型</Link>} />
+        <PanelHead title="通用模型名" extra={<span className="badge mint">{snapshot.router.alias}</span>} />
+        <div className="panel-body" style={{ paddingTop: 12 }}>
+          <div className="kv">
+            <dt>当前名称</dt>
+            <dd>{snapshot.router.alias}</dd>
+          </div>
+          <div className="kv">
+            <dt>参与自动切换</dt>
+            <dd>{snapshot.router.models.length > 0 ? `${snapshot.router.models.length} 个模型` : '全部免费模型'}</dd>
+          </div>
+          <p className="desc" style={{ margin: '10px 0 12px', maxWidth: 780 }}>
+            调用方在请求里写这个模型名时，本机从可用免费模型里自动挑选并按顺序尝试，
+            不需要逐个指定渠道与模型。名称与候选范围在免费模型页调整。
+          </p>
+          <Link className="btn ghost small" to="/">去免费模型页调整</Link>
+        </div>
+      </Panel>
+
+      <Panel>
+        <PanelHead title="本机文件" extra={<span className="badge grey">只存本机</span>} />
         <div className="panel-body" style={{ paddingTop: 12 }}>
           <div className="copy-field">
-            <div className="copy-label">API Base URL</div>
+            <div className="copy-label">渠道与密钥配置</div>
             <div className="copy-row">
-              <code className="copy-value">{baseUrl}</code>
-              <button className="btn ghost small" onClick={() => void copy(baseUrl, 'url')}>
-                {copied === 'url' ? '已复制' : '复制'}
+              <code className="copy-value">{settingsFile}</code>
+              <button className="btn ghost small" onClick={() => void copy(settingsFile, 'settings')}>
+                {copied === 'settings' ? '已复制' : '复制'}
+              </button>
+            </div>
+          </div>
+          <div className="copy-field" style={{ marginTop: 10 }}>
+            <div className="copy-label">用量账本</div>
+            <div className="copy-row">
+              <code className="copy-value">{usageFile}</code>
+              <button className="btn ghost small" onClick={() => void copy(usageFile, 'usage')}>
+                {copied === 'usage' ? '已复制' : '复制'}
               </button>
             </div>
           </div>
           <div style={{ fontSize: 11, color: 'var(--dim)', marginTop: 10, lineHeight: 1.85 }}>
-            密钥只存在本机配置文件里（0600），过期判断在网关侧完成：到期后即使密钥字符串正确也会返回 401，
-            并提示具体是哪一把过期了。换一把会立即替换该标识的密钥，旧值马上失效。
+            配置文件以 0600 权限保存在应用数据目录，删除后渠道开关与已填密钥会一并丢失；
+            用量账本只用于本机统计，可以随时清空。
           </div>
+        </div>
+      </Panel>
+
+      <Panel>
+        <PanelHead
+          title="用量账本"
+          extra={<span className={`badge ${usedTokens > 0 ? 'mint' : 'grey'}`}>累计 {tokens(usedTokens)} tokens</span>}
+        />
+        <div className="panel-body" style={{ paddingTop: 12 }}>
+          <div className="kv">
+            <dt>累计请求</dt>
+            <dd>{totalRequests} 次</dd>
+          </div>
+          <div className="kv">
+            <dt>失败请求</dt>
+            <dd>{usage.totals.failed} 次</dd>
+          </div>
+          <div className="kv">
+            <dt>今日用量</dt>
+            <dd>{tokens(usage.today.input + usage.today.output)} tokens</dd>
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {confirmReset ? (
+              <>
+                <button type="button" className="btn danger small" onClick={() => void resetUsage()}>确认清空</button>
+                <button type="button" className="btn ghost small" onClick={() => setConfirmReset(false)}>取消</button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn ghost small"
+                disabled={!api}
+                title={api ? '只清空本机统计，不影响上游额度' : '需在桌面应用中操作'}
+                onClick={() => setConfirmReset(true)}
+              >
+                清空用量记录
+              </button>
+            )}
+            <span style={{ fontSize: 11, color: 'var(--dim)' }}>清空动作不可撤销，但不会影响渠道配置与密钥。</span>
+          </div>
+          {note && (
+            <div
+              style={{ fontSize: 11.5, color: note.startsWith('剪贴板') ? 'var(--amber)' : 'var(--mint)', marginTop: 10 }}
+              role="status"
+              aria-live="polite"
+            >
+              {note}
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      <Panel>
+        <PanelHead title="关于" extra={<span className="badge grey">{VERSION}</span>} />
+        <div className="panel-body" style={{ paddingTop: 12 }}>
+          <div className="kv">
+            <dt>项目名称</dt>
+            <dd>oh-my-free-token</dd>
+          </div>
+          <div className="kv">
+            <dt>运行方式</dt>
+            <dd>桌面应用 · 仅本机</dd>
+          </div>
+          <div className="kv">
+            <dt>网关监听</dt>
+            <dd>
+              {snapshot.gatewayRuntime.url || (snapshot.gateway.port ? `http://127.0.0.1:${snapshot.gateway.port}/v1` : '未连接主进程')}
+            </dd>
+          </div>
+          <p className="desc" style={{ margin: '10px 0 0', maxWidth: 780 }}>
+            把各家免费模型渠道汇聚成本机一个 OpenAI 兼容入口，附带模型体检、额度估算与本机用量账本。
+            免费额度由上游单方面提供，本应用不生产模型、不托管回答，也不替上游做任何承诺。
+          </p>
         </div>
       </Panel>
     </div>

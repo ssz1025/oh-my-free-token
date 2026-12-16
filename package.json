@@ -1,10 +1,10 @@
 {
-  "name": "pool-token",
+  "name": "oh-my-free-token",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "拼Token · 免费模型健康、质量、额度监控与本地 OpenAI 兼容网关",
-  "author": "PoolToken",
+  "description": "oh-my-free-token · 免费模型健康、质量、额度监控与本地 OpenAI 兼容网关",
+  "author": "oh-my-free-token",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "node scripts/dev.mjs",

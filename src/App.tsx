@@ -3,6 +3,7 @@ import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-d
 import { Shell } from './components/Shell'
 import Free from './pages/Free'
 import Sources from './pages/Sources'
+import Gateway from './pages/Gateway'
 import Settings from './pages/Settings'
 
 function ScrollTop() {
@@ -22,6 +23,7 @@ export default function App() {
           <Route path="/" element={<Free />} />
           <Route path="/free" element={<Navigate to="/" replace />} />
           <Route path="/sources" element={<Sources />} />
+          <Route path="/gateway" element={<Gateway />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

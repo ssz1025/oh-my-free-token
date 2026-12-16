@@ -16,7 +16,7 @@ function createWindow() {
     minHeight: 720,
     backgroundColor: '#07080A',
     show: false,
-    title: '拼Token',
+    title: 'oh-my-free-token',
     autoHideMenuBar: true,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 18, y: 22 },

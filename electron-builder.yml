@@ -1,6 +1,6 @@
-appId: com.pooltoken.demo
-productName: PoolToken
-copyright: Copyright © 2026 PoolToken
+appId: com.ohmyfreetoken.app
+productName: oh-my-free-token
+copyright: Copyright © 2026 oh-my-free-token
 directories:
   output: release
   buildResources: build
@@ -15,11 +15,11 @@ mac:
     - dmg
     - zip
   category: public.app-category.finance
-  artifactName: PoolToken-${version}-${arch}.${ext}
+  artifactName: oh-my-free-token-${version}-${arch}.${ext}
 win:
   target:
     - nsis
-  artifactName: PoolToken-${version}-setup.${ext}
+  artifactName: oh-my-free-token-${version}-setup.${ext}
 nsis:
   oneClick: false
   perMachine: false
@@ -30,5 +30,5 @@ linux:
     - AppImage
     - deb
   category: Finance
-  maintainer: ops@pooltoken.demo
-  artifactName: PoolToken-${version}-${arch}.${ext}
+  maintainer: ops@ohmyfreetoken.app
+  artifactName: oh-my-free-token-${version}-${arch}.${ext}

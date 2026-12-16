@@ -81,6 +81,14 @@ function timeAgo(at: number) {
   return new Date(at).toLocaleDateString('zh-CN')
 }
 
+/** 广告位用的大数换算：优先「亿 tokens」，其次「万 tokens」。 */
+function bigTokens(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return { value: '—', unit: 'tokens' }
+  if (value >= 1e8) return { value: (value / 1e8).toFixed(value >= 1e9 ? 0 : 1).replace(/\.0$/, ''), unit: '亿 tokens' }
+  if (value >= 1e4) return { value: (value / 1e4).toFixed(value >= 1e6 ? 0 : 1).replace(/\.0$/, ''), unit: '万 tokens' }
+  return { value: Math.round(value).toLocaleString('en-US'), unit: 'tokens' }
+}
+
 function QualityBadge({ model }: { model: ModelRow }) {
   const quality = model.quality
   if (!quality) return <span className="badge grey">未评分</span>
@@ -137,9 +145,9 @@ function HistoryBars({ model }: { model: ModelRow }) {
         ))}
       </div>
       <div className="history-axis">
-        <span>PAST</span>
+        <span>过去</span>
         <span>
-          NOW{lastAt ? ` · ${new Date(lastAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}
+          现在{lastAt ? ` · ${new Date(lastAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}
         </span>
       </div>
     </div>
@@ -243,7 +251,7 @@ export default function Free() {
   const api = useMemo(() => bridge(), [])
   const [searchParams, setSearchParams] = useSearchParams()
   const [snapshot, setSnapshot] = useState<Snapshot>(unavailable)
-  const [catalog, setCatalog] = useState<Catalog>({ models: [], warnings: [], at: 0 })
+  const [catalog, setCatalog] = useState<Catalog>({ models: [], channels: [], warnings: [], at: 0 })
   const [usage, setUsage] = useState<UsageSummary>(EMPTY_USAGE)
   const [insights, setInsights] = useState<Insights>(EMPTY_INSIGHTS)
   const [modelFilter, setModelFilter] = useState(() => {
@@ -251,6 +259,15 @@ export default function Free() {
     return ['healthy', 'issues', 'untested', 'high'].includes(value) ? value : 'all'
   })
   const [modelQuery, setModelQuery] = useState(() => searchParams.get('q') ?? '')
+  const [channelFilter, setChannelFilter] = useState(() => searchParams.get('channel') ?? 'all')
+  const [estimateExcluded, setEstimateExcluded] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('pooltoken:estimate-excluded') ?? '[]')
+      return Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : []
+    } catch {
+      return []
+    }
+  })
   const [expandedModel, setExpandedModel] = useState(() => searchParams.get('open') ?? '')
   const [confirmReset, setConfirmReset] = useState(false)
   const [gatewayNotice, setGatewayNotice] = useState('')
@@ -290,7 +307,11 @@ export default function Free() {
     try {
       const next = await api.catalog({ force })
       setCatalog(next)
-      setSelected((current) => (next.models.some((m) => m.key === current) ? current : next.models[0]?.key ?? ''))
+      setSelected((current) => {
+        if (next.models.some((m) => !m.auto && m.key === current && m.enabled !== false)) return current
+        const first = next.models.find((m) => !m.auto && m.enabled !== false) ?? next.models[0]
+        return first?.key ?? ''
+      })
       await reload()
     } finally {
       setBusy('')
@@ -335,14 +356,29 @@ export default function Free() {
     const next = new URLSearchParams()
     if (modelQuery.trim()) next.set('q', modelQuery.trim())
     if (modelFilter !== 'all') next.set('filter', modelFilter)
+    if (channelFilter !== 'all') next.set('channel', channelFilter)
     if (expandedModel) next.set('open', expandedModel)
     if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true })
-  }, [modelQuery, modelFilter, expandedModel, searchParams, setSearchParams])
+  }, [modelQuery, modelFilter, channelFilter, expandedModel, searchParams, setSearchParams])
 
   useEffect(() => {
     if (!expandedModel || catalog.at === 0) return
     if (!catalog.models.some((model) => model.key === expandedModel)) setExpandedModel('')
   }, [catalog, expandedModel])
+
+  // 渠道被移除或改名后，避免 URL 里的旧渠道把列表筛空。
+  useEffect(() => {
+    if (channelFilter === 'all' || catalog.at === 0) return
+    if (!catalog.models.some((model) => model.channel === channelFilter)) setChannelFilter('all')
+  }, [catalog, channelFilter])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('pooltoken:estimate-excluded', JSON.stringify(estimateExcluded))
+    } catch {
+      /* 本地存储不可用时忽略 */
+    }
+  }, [estimateExcluded])
 
   useEffect(() => {
     if (!confirmReset) return undefined
@@ -536,9 +572,16 @@ export default function Free() {
     .map(([id, bucket]) => ({ id, total: bucket.input + bucket.output, bucket }))
     .sort((a, b) => b.total - a.total)
   const channelMax = Math.max(1, ...channelTotals.map((row) => row.total))
-  const healthyModels = realModels.filter((model) => model.health?.lastState === 'ok').length
-  const testedModels = realModels.filter((model) => model.health?.lastCheckedAt).length
+  const healthyModels = realModels.filter((model) => model.health?.lastState === 'ok' && model.enabled !== false).length
+  const testedModels = realModels.filter((model) => model.health?.lastCheckedAt && model.enabled !== false).length
+  const enabledModelCount = realModels.filter((model) => model.enabled !== false).length
   const quotaByChannel = new Map(insights.quotas.map((quota) => [quota.id, quota]))
+  const channelOptions = catalog.channels.map((channel) => ({
+    id: channel.id,
+    label: channel.label,
+    count: realModels.filter((model) => model.channel === channel.id).length,
+    enabled: channel.enabled,
+  }))
   const filterCounts = {
     all: realModels.length,
     healthy: realModels.filter((model) => model.health?.lastState === 'ok').length,
@@ -546,13 +589,23 @@ export default function Free() {
     untested: realModels.filter((model) => !model.health?.lastCheckedAt).length,
     high: realModels.filter((model) => model.quality?.tier === 'S' || model.quality?.tier === 'A').length,
   }
-  const filtersDirty = modelQuery.trim() !== '' || modelFilter !== 'all'
+  const filtersDirty = modelQuery.trim() !== '' || modelFilter !== 'all' || channelFilter !== 'all'
   const resetFilters = () => {
     setModelQuery('')
     setModelFilter('all')
+    setChannelFilter('all')
+  }
+  const toggleEstimateRow = (id: string, next: boolean) => {
+    setEstimateExcluded((current) => {
+      const set = new Set(current)
+      if (next) set.delete(id)
+      else set.add(id)
+      return [...set]
+    })
   }
   const catalogPending = catalog.at === 0 || busy === 'catalog'
   const filteredModels = realModels.filter((model) => {
+    if (channelFilter !== 'all' && model.channel !== channelFilter) return false
     const query = modelQuery.trim().toLowerCase()
     const matchesQuery = !query || `${model.model} ${model.label} ${model.channelLabel}`.toLowerCase().includes(query)
     if (!matchesQuery) return false
@@ -562,19 +615,34 @@ export default function Free() {
     if (modelFilter === 'high') return model.quality?.tier === 'S' || model.quality?.tier === 'A'
     return true
   })
+  const modelGroups = catalog.channels.map((channel) => ({
+    ...channel,
+    models: filteredModels.filter((model) => model.channel === channel.id),
+  }))
+  const visibleGroups = channelFilter !== 'all'
+    ? modelGroups.filter((group) => group.id === channelFilter)
+    : modelFilter === 'all' && !modelQuery.trim()
+      ? modelGroups
+      : modelGroups.filter((group) => group.models.length > 0)
   const kiloQuota = quotaByChannel.get('kilo')
   const totalTodayTokens = usage.today.input + usage.today.output
   const totalAllTokens = usage.totals.input + usage.totals.output
+  const estimateSelectable = insights.estimate.rows.filter((row) => row.included)
+  const selectedEstimateRows = estimateSelectable.filter((row) => !estimateExcluded.includes(row.id))
+  const selectedDaily = selectedEstimateRows.reduce((sum, row) => sum + (row.dailyTokens ?? 0), 0)
+  const selectedMonthly = selectedDaily * insights.estimate.daysPerMonth
+  const allEstimateSelected = estimateSelectable.length > 0 && selectedEstimateRows.length === estimateSelectable.length
+  const adScale = bigTokens(selectedMonthly)
 
   if (!api) {
     return (
       <div className="page">
         <div className="page-head">
           <div>
-            <div className="kicker">DESKTOP APP</div>
+            <div className="kicker">桌面应用</div>
             <h1 className="title" style={{ marginTop: 10 }}>免费模型控制台</h1>
             <p className="desc" style={{ marginTop: 8, maxWidth: 720 }}>
-              拼Token 在本机直连免费模型上游，统一汇聚成 OpenAI 兼容网关。当前是网页预览，
+              本应用在本机直连免费模型上游，统一汇聚成 OpenAI 兼容网关。当前是网页预览，
               模型体检、用量账本与本地网关需在桌面应用中使用。
             </p>
           </div>
@@ -609,7 +677,7 @@ export default function Free() {
       )}
       <div className="page-head">
         <div>
-          <div className="kicker">FREE TOKEN COMMAND CENTER</div>
+          <div className="kicker">免费模型总览</div>
           <h1 className="title" style={{ marginTop: 10 }}>免费模型控制台</h1>
           <p className="desc" style={{ marginTop: 8, maxWidth: 780 }}>
             先看哪些模型现在真的能生成，再看质量、限流和消耗。所有请求由本机直连上游，
@@ -620,13 +688,118 @@ export default function Free() {
           <button className="btn ghost" onClick={() => void refreshCatalog(true)} disabled={busy === 'catalog'}>
             {busy === 'catalog' ? '刷新中…' : '刷新清单'}
           </button>
-          <button className="btn primary" onClick={() => void runAllModelProbes()} disabled={busy === 'probe-all' || realModels.length === 0}>
+          <button className="btn primary" onClick={() => void runAllModelProbes()} disabled={busy === 'probe-all' || realModels.length === 0} title="对所有渠道（含未启用）可列出的模型逐个发真实最小对话">
             {busy === 'probe-all'
               ? `体检 ${probeProgress.done}/${probeProgress.total}`
-              : `一键体检 ${realModels.length} 个模型`}
+              : `一键体检全部 ${realModels.length} 个模型`}
           </button>
         </div>
       </div>
+
+      <Panel className={gatewayOn ? '' : 'gateway-alert'}>
+        <div className="gateway-hero">
+          <div className="gateway-head">
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span className={`dot ${gatewayOn ? 'on' : ''}`} />
+                <span style={{ fontSize: 15, color: 'var(--text)' }}>本地 API 网关</span>
+                <span className={`badge ${gatewayOn ? 'mint' : 'amber'}`}>{gatewayOn ? '运行中' : '未开启'}</span>
+              </div>
+              <p className="desc" style={{ margin: '8px 0 0', maxWidth: 640 }}>
+                {gatewayOn
+                  ? '任何支持 OpenAI 兼容接口的工具，带上下面的密钥就能用这份免费额度。'
+                  : '开启后才会在 127.0.0.1 上暴露接口，其它工具才能用这份免费额度。'}
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn ghost" disabled={busy === 'test'} onClick={() => void runGatewayTest()}>
+                {busy === 'test' ? '测试中…' : '测试接口'}
+              </button>
+              <button
+                className={`btn ${gatewayOn ? 'ghost' : 'primary'}`}
+                disabled={busy === 'gateway'}
+                onClick={() => void toggleGateway(!gatewayOn)}
+              >
+                {busy === 'gateway' ? '处理中…' : gatewayOn ? '关闭网关' : '一键开启'}
+              </button>
+            </div>
+          </div>
+
+          {gatewayTest && (
+            <div className={`test-line ${gatewayTest.ok ? 'ok' : 'bad'}`} role="status" aria-live="polite">{gatewayTest.text}</div>
+          )}
+
+          <div className="gateway-fields">
+            <div className="copy-field">
+              <div className="copy-label">接口地址</div>
+              <div className="copy-row">
+                <code className="copy-value">{baseUrl}</code>
+                <button type="button" className="btn ghost small" onClick={() => void copy(baseUrl, 'url')}>
+                  {copied === 'url' ? '已复制' : '复制'}
+                </button>
+              </div>
+            </div>
+            <div className="copy-field">
+              <div className="copy-label">密钥（{snapshot.gateway.keys.length}）</div>
+              <div className="copy-row">
+                <code className="copy-value">{primary ? maskKey(primary.key) : '开启后自动生成'}</code>
+                <button type="button" className="btn ghost small" disabled={!primary} onClick={() => void copy(primary.key, 'primary')}>
+                  {copied === 'primary' ? '已复制' : '复制'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="gateway-foot">
+            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--dim)' }}>
+              <span>今日 <b className="num mint">{tokens(usage.today.input + usage.today.output)}</b> tokens</span>
+              <span>累计 <b className="num">{tokens(usage.totals.input + usage.totals.output)}</b> tokens</span>
+              <span>转发 <b className="num">{usage.totals.requests}</b> 次</span>
+            </div>
+            <Link className="btn ghost small" to="/gateway">管理密钥与有效期</Link>
+          </div>
+
+          <div className="router-line">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span className="badge violet">通用模型名</span>
+              <code className="mono" style={{ fontSize: 12.5, color: 'var(--mint)' }}>{snapshot.router.alias}</code>
+              <span style={{ fontSize: 11.5, color: 'var(--dim)' }}>
+                → 在 {routerSelected.length} 个候选里按评价自动选，额度用光切下一个
+              </span>
+            </div>
+            <button className="btn ghost small" onClick={() => setAliasOpen(true)}>设置</button>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel beam className="token-ad">
+        <div className="panel-body token-ad-body">
+          <div className="token-ad-main">
+            <div className="kicker">全渠道额度估算</div>
+            <div className="token-ad-figure">
+              每月约 <b className="num">{adScale.value}</b> <span className="token-ad-unit">{adScale.unit}</span> 免费可用
+            </div>
+            <p className="token-ad-sub">
+              按已勾选 <b className="num">{selectedEstimateRows.length}</b> 个渠道折算 · 每天约 <b className="num">{tokens(selectedDaily)}</b> tokens ·
+              合计每月 <b className="num">{tokens(selectedMonthly)}</b> tokens
+            </p>
+            <div className="token-ad-tags">
+              <span className="tag">0 元起用</span>
+              <span className="tag">免密渠道直连</span>
+              <span className="tag">全部请求本机记账</span>
+              <span className="badge amber">估算口径 · 非账户余额</span>
+            </div>
+          </div>
+          <div className="token-ad-actions">
+            <button className="btn primary" onClick={() => void runAllModelProbes()} disabled={busy === 'probe-all' || realModels.length === 0}>
+              {busy === 'probe-all' ? `体检 ${probeProgress.done}/${probeProgress.total}` : `一键体检全部 ${realModels.length} 个模型`}
+            </button>
+            <button type="button" className="btn ghost" onClick={() => void copy(baseUrl, 'url')}>
+              {copied === 'url' ? '已复制' : '复制网关地址'}
+            </button>
+          </div>
+        </div>
+      </Panel>
 
       <div className="stat-grid">
         <Stat
@@ -634,7 +807,7 @@ export default function Free() {
           value={testedModels ? `${healthyModels}/${testedModels}` : '待体检'}
           unit={testedModels ? '个已测模型' : undefined}
           gem
-          foot={`清单共 ${realModels.length} 个 · 最近一次真实对话/体检结果`}
+          foot={`清单共 ${realModels.length} 个 · 其中 ${enabledModelCount} 个来自已启用渠道`}
         />
         <Stat
           label="Kilo 本小时请求余量"
@@ -657,63 +830,95 @@ export default function Free() {
         />
       </div>
 
-      <Panel>
-        <PanelHead title="所有免费模型可用 token 估算" extra={<span className="badge amber">估算口径 · 非账户余额</span>} />
-        <div className="panel-body" style={{ paddingTop: 8 }}>
-          <div className="quota-total">
+      <Panel beam>
+        <PanelHead
+          title="所有免费模型可用 token 估算"
+          extra={<span className="badge amber">勾选渠道 · 合计实时更新</span>}
+        />
+        <div className="panel-body estimate-body">
+          <div className="estimate-summary">
             <div>
               <div className="quota-big">
-                {tokens(insights.estimate.monthlyTokens)}
-                <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--muted)', marginLeft: 8 }}>
-                  tokens / 月（已启用渠道估算）
-                </span>
+                {tokens(selectedMonthly)}
+                <span className="estimate-unit">tokens / 月</span>
               </div>
-              <div className="desc" style={{ margin: '6px 0 0', maxWidth: 900, lineHeight: 1.9 }}>
-                每日约 <b className="num mint">{tokens(insights.estimate.dailyTokens)}</b> tokens ·
-                每月约 <b className="num mint">{tokens(insights.estimate.monthlyTokens)}</b> tokens；
-                全部渠道（含未启用）约 <b className="num">{tokens(insights.estimate.allDailyTokens)}</b> tokens/天、
-                <b className="num">{tokens(insights.estimate.allMonthlyTokens)}</b> tokens/月。
+              <div className="desc estimate-lead">
+                已勾选 <b className="num mint">{selectedEstimateRows.length}</b> 个渠道 · 每天约{' '}
+                <b className="num mint">{tokens(selectedDaily)}</b> tokens · 按每次约{' '}
+                {insights.estimate.tokensPerRequest.toLocaleString()} tokens、每月 {insights.estimate.daysPerMonth} 天折算
               </div>
-              <div className="desc" style={{ margin: '4px 0 0', maxWidth: 900 }}>{insights.estimate.note}</div>
             </div>
-            <div className="quota-tags">
-              <span className="tag">按每次约 {insights.estimate.tokensPerRequest.toLocaleString()} tokens 折算</span>
-              <span className="tag">{insights.estimate.enabledIncludedChannels} 个已启用渠道计入</span>
-              <span className="tag">{insights.estimate.excludedChannels} 个未知/本机渠道未计入</span>
+            <div className="estimate-actions">
+              <button type="button" className="btn ghost small" disabled={allEstimateSelected} onClick={() => setEstimateExcluded([])}>
+                全选渠道
+              </button>
+              <button
+                type="button"
+                className="btn ghost small"
+                disabled={selectedEstimateRows.length === 0}
+                onClick={() => setEstimateExcluded(estimateSelectable.map((row) => row.id))}
+              >
+                全部取消
+              </button>
             </div>
           </div>
 
-          <div className="quota-grid" style={{ marginTop: 12 }}>
-            {insights.estimate.rows.map((row) => {
-              const channel = snapshot.channels.find((item) => item.id === row.id)
-              return (
-                <div className="quota-card" key={row.id} style={{ opacity: row.enabled ? 1 : 0.68 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
-                    <b style={{ fontSize: 12 }}>{channel?.label ?? row.id}</b>
-                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                      <span className={`badge ${row.enabled ? 'mint' : 'grey'}`}>{row.enabled ? '已启用' : '未启用'}</span>
-                      <span className="badge grey">
-                        {row.mode === 'requests' ? '按请求折算' : row.mode === 'tokens' ? '按 token 上限' : row.mode === 'local' ? '本机' : '未公开'}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="quota-headline">
-                    {row.included
-                      ? `每日约 ${tokens(row.dailyTokens ?? 0)} · 每月约 ${tokens(row.monthlyTokens ?? 0)} tokens`
-                      : row.mode === 'local'
-                        ? '本机无限额（不计入合计）'
-                        : '上游未公开固定额度（未计入合计）'}
-                  </div>
-                  <div className="quota-note">{row.assumption}</div>
-                  {row.creditedDailyTokens != null && (
-                    <div className="quota-observed">
-                      累计充值满 $10 后：每日约 {tokens(row.creditedDailyTokens)} · 每月约 {tokens(row.creditedMonthlyTokens ?? 0)} tokens
-                    </div>
-                  )}
-                </div>
-              )
-            })}
+          <div className="estimate-table-wrap">
+            <table className="estimate-table">
+              <thead>
+                <tr>
+                  <th scope="col">计入</th>
+                  <th scope="col">渠道</th>
+                  <th scope="col">计费方式</th>
+                  <th scope="col">每日 tokens</th>
+                  <th scope="col">每月 tokens</th>
+                  <th scope="col">折算依据</th>
+                </tr>
+              </thead>
+              <tbody>
+                {insights.estimate.rows.map((row) => {
+                  const channel = snapshot.channels.find((item) => item.id === row.id)
+                  const checked = row.included && !estimateExcluded.includes(row.id)
+                  return (
+                    <tr key={row.id} className={`${checked ? '' : 'off'} ${row.enabled ? '' : 'muted'}`}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={!row.included}
+                          aria-label={`${row.included ? '计入' : '无法计入'}${channel?.label ?? row.id}的估算`}
+                          title={row.included ? '勾选后计入合计' : '该渠道没有可核实的固定额度，无法计入'}
+                          onChange={(event) => toggleEstimateRow(row.id, event.target.checked)}
+                        />
+                      </td>
+                      <td>
+                        <b>{channel?.label ?? row.id}</b>
+                        <span className={`badge ${row.enabled ? 'mint' : 'grey'}`}>{row.enabled ? '已启用' : '未启用'}</span>
+                      </td>
+                      <td>
+                        {row.mode === 'requests'
+                          ? `按请求 × ${row.dailyRequests ?? '—'}/天`
+                          : row.mode === 'tokens'
+                            ? '官方 token 上限'
+                            : row.mode === 'local'
+                              ? '本机推理'
+                              : '未公开'}
+                      </td>
+                      <td className="num">{row.dailyTokens != null ? tokens(row.dailyTokens) : '—'}</td>
+                      <td className="num">
+                        {row.monthlyTokens != null ? tokens(row.monthlyTokens) : '—'}
+                        {row.creditedMonthlyTokens != null && (
+                          <span className="estimate-credited">充值后 {tokens(row.creditedMonthlyTokens)}</span>
+                        )}
+                      </td>
+                      <td className="estimate-basis" title={row.assumption}>{row.assumption}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
+          <div className="desc estimate-note">{insights.estimate.note}</div>
         </div>
       </Panel>
 
@@ -751,82 +956,6 @@ export default function Free() {
         </div>
       </Panel>
 
-      <Panel className={gatewayOn ? '' : 'gateway-alert'}>
-        <div className="gateway-hero">
-          <div className="gateway-head">
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span className={`dot ${gatewayOn ? 'on' : ''}`} />
-                <span style={{ fontSize: 15, color: 'var(--text)' }}>本地 API 网关</span>
-                <span className={`badge ${gatewayOn ? 'mint' : 'amber'}`}>{gatewayOn ? '运行中' : '未开启'}</span>
-              </div>
-              <p className="desc" style={{ margin: '8px 0 0', maxWidth: 640 }}>
-                {gatewayOn
-                  ? '任何支持 OpenAI 兼容接口的工具，带上下面的密钥就能用这份免费额度。'
-                  : '开启后才会在 127.0.0.1 上暴露接口，其它工具才能用这份免费额度。'}
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn ghost" disabled={busy === 'test'} onClick={() => void runGatewayTest()}>
-                {busy === 'test' ? '测试中…' : '测试接口'}
-              </button>
-              <button
-                className={`btn ${gatewayOn ? 'ghost' : 'primary'}`}
-                disabled={busy === 'gateway'}
-                onClick={() => void toggleGateway(!gatewayOn)}
-              >
-                {busy === 'gateway' ? '处理中…' : gatewayOn ? '关闭网关' : '一键开启'}
-              </button>
-            </div>
-          </div>
-
-          {gatewayTest && (
-            <div className={`test-line ${gatewayTest.ok ? 'ok' : 'bad'}`} role="status" aria-live="polite">{gatewayTest.text}</div>
-          )}
-
-          <div className="gateway-fields">
-            <div className="copy-field">
-              <div className="copy-label">API Base URL</div>
-              <div className="copy-row">
-                <code className="copy-value">{baseUrl}</code>
-                <button type="button" className="btn ghost small" onClick={() => void copy(baseUrl, 'url')}>
-                  {copied === 'url' ? '已复制' : '复制'}
-                </button>
-              </div>
-            </div>
-            <div className="copy-field">
-              <div className="copy-label">密钥（{snapshot.gateway.keys.length}）</div>
-              <div className="copy-row">
-                <code className="copy-value">{primary ? maskKey(primary.key) : '开启后自动生成'}</code>
-                <button type="button" className="btn ghost small" disabled={!primary} onClick={() => void copy(primary.key, 'primary')}>
-                  {copied === 'primary' ? '已复制' : '复制'}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="gateway-foot">
-            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--dim)' }}>
-              <span>今日 <b className="num mint">{tokens(usage.today.input + usage.today.output)}</b> tokens</span>
-              <span>累计 <b className="num">{tokens(usage.totals.input + usage.totals.output)}</b> tokens</span>
-              <span>转发 <b className="num">{usage.totals.requests}</b> 次</span>
-            </div>
-            <Link className="btn ghost small" to="/settings">管理密钥与有效期</Link>
-          </div>
-
-          <div className="router-line">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span className="badge violet">通用模型名</span>
-              <code className="mono" style={{ fontSize: 12.5, color: 'var(--mint)' }}>{snapshot.router.alias}</code>
-              <span style={{ fontSize: 11.5, color: 'var(--dim)' }}>
-                → 在 {routerSelected.length} 个候选里按评价自动选，额度用光切下一个
-              </span>
-            </div>
-            <button className="btn ghost small" onClick={() => setAliasOpen(true)}>设置</button>
-          </div>
-        </div>
-      </Panel>
-
       <Panel>
         <PanelHead
           title="渠道模型列表"
@@ -852,6 +981,14 @@ export default function Free() {
                 <button type="button" className="search-clear" aria-label="清空搜索" onClick={() => setModelQuery('')}>×</button>
               )}
             </div>
+            <select className="select" aria-label="按渠道筛选模型" value={channelFilter} onChange={(event) => setChannelFilter(event.target.value)}>
+              <option value="all">全部渠道（{realModels.length}）</option>
+              {channelOptions.map((channel) => (
+                <option key={channel.id} value={channel.id}>
+                  {channel.label}（{channel.count}）{channel.enabled ? '' : ' · 未启用'}
+                </option>
+              ))}
+            </select>
             <select className="select" aria-label="按状态筛选模型" value={modelFilter} onChange={(event) => setModelFilter(event.target.value)}>
               <option value="all">全部模型（{filterCounts.all}）</option>
               <option value="healthy">最近可生成（{filterCounts.healthy}）</option>
@@ -863,15 +1000,16 @@ export default function Free() {
               <button type="button" className="btn ghost small" onClick={resetFilters}>清空筛选</button>
             )}
             <span style={{ fontSize: 11, color: 'var(--dim)', lineHeight: 1.7 }}>
-              每行对应一个渠道模型：状态、对话延迟、端点 PING、近 7 天可用率与最近 60 次记录。
-              额度列为空表示上游未公开/无法核实，不是无限。
+              清单按渠道分组展示全部渠道：状态、对话延迟、端点 PING、近 7 天可用率与最近 60 次记录。
+              未配置的渠道会提示缺少 Key / Base URL，本机服务未启动也会标出来；额度列为空表示上游未公开/无法核实，不是无限。
             </span>
           </div>
           {catalogPending ? (
             <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.9 }}>正在加载模型清单…</div>
-          ) : realModels.length === 0 ? (
-            <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.9 }}>
-              还没有可用模型。先在下方“渠道与条款”启用 Kilo 免费池，不需要任何凭据。
+          ) : visibleGroups.length === 0 ? (
+            <div className="model-list-empty">
+              <span>没有符合筛选条件的模型。</span>
+              {filtersDirty && <button type="button" className="btn ghost small" onClick={resetFilters}>清空筛选条件</button>}
             </div>
           ) : (
             <div className="model-list">
@@ -885,13 +1023,26 @@ export default function Free() {
                 <span>最近更新</span>
                 <span />
               </div>
-              {filteredModels.length === 0 && (
-                <div className="model-list-empty">
-                  <span>没有符合筛选条件的模型。</span>
-                  {filtersDirty && <button type="button" className="btn ghost small" onClick={resetFilters}>清空筛选条件</button>}
-                </div>
-              )}
-              {filteredModels.map((model) => {
+              {visibleGroups.map((group) => (
+                <div className={`model-group ${group.enabled ? '' : 'is-off'}`} key={group.id}>
+                  <div className="model-group-head">
+                    <span className={`model-icon ${(CHANNEL_MARK[group.id] ?? { tone: 'grey' }).tone}`}>
+                      {(CHANNEL_MARK[group.id] ?? { text: group.id.slice(0, 2).toUpperCase() }).text}
+                    </span>
+                    <b>{group.label}</b>
+                    <span className={`badge ${group.enabled ? 'mint' : 'grey'}`}>{group.enabled ? '已启用' : '未启用'}</span>
+                    <span className="tag">{group.models.length} 个匹配 · 清单 {group.modelCount} 个</span>
+                    {group.error && <span className="model-group-note" title={group.error}>{group.error}</span>}
+                  </div>
+                  {group.models.length === 0 ? (
+                    <div className="model-group-empty">
+                      {!group.ready
+                        ? `${group.error}，填好后会自动列出免费模型。`
+                        : group.modelCount === 0
+                          ? `清单里暂时没有免费模型${group.error ? `：${group.error}` : ''}。`
+                          : '没有符合当前筛选条件的模型。'}
+                    </div>
+                  ) : group.models.map((model) => {
                 const health = model.health
                 const state = health?.lastState ?? 'unknown'
                 const message = probe[`model:${model.key}`] || health?.lastError || ''
@@ -917,6 +1068,7 @@ export default function Free() {
                           <b className="mono" title={model.model}>{model.model}</b>
                           <em>
                             {model.channelLabel}
+                            {model.enabled === false && <span className="tag" style={{ marginLeft: 6, fontStyle: 'normal' }}>未启用</span>}
                             {model.quality ? ` · ${model.quality.tier} 档` : ''}
                             {model.tools ? ' · tools' : ''}{model.reasoning ? ' · reasoning' : ''}{model.vision ? ' · vision' : ''}
                           </em>
@@ -980,6 +1132,8 @@ export default function Free() {
                             <button type="button" className="btn ghost small" onClick={() => void runModelProbe(model.key)}>体检</button>
                             <button
                               className={`btn ${selected === model.key ? 'primary' : 'ghost'} small`}
+                              disabled={model.enabled === false}
+                              title={model.enabled === false ? '该渠道未启用：先在下方渠道卡片打开开关，再回来试跑' : undefined}
                               onClick={() => {
                                 setSelected(model.key)
                                 document.getElementById('try-model')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -1002,6 +1156,8 @@ export default function Free() {
                   </div>
                 )
               })}
+                </div>
+              ))}
             </div>
           )}
           {catalog.warnings.length > 0 && (
@@ -1143,7 +1299,7 @@ export default function Free() {
           extra={
             <select className="select" aria-label="选择试跑模型" value={selected} onChange={(event) => setSelected(event.target.value)}>
               <option value={snapshot.router.alias}>{snapshot.router.alias}（自动路由）</option>
-              {realModels.map((model) => (
+              {realModels.filter((model) => model.enabled !== false).map((model) => (
                 <option key={model.key} value={model.key}>{model.model}</option>
               ))}
             </select>

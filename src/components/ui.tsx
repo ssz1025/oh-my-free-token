@@ -1,8 +1,21 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { countdown } from '../lib/format'
 
-export function Panel({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <section className={`panel ${className}`}>{children}</section>
+export function Panel({
+  children,
+  className = '',
+  beam = false,
+}: {
+  children: ReactNode
+  className?: string
+  beam?: boolean
+}) {
+  return (
+    <section className={`panel ${className}`}>
+      {beam && <i className="beam-ring" aria-hidden="true" />}
+      {children}
+    </section>
+  )
 }
 
 export function PanelHead({ title, extra }: { title: ReactNode; extra?: ReactNode }) {

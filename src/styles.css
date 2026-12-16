@@ -98,6 +98,9 @@
   --scroll-thumb: rgba(18, 28, 36, 0.2);
   --scroll-thumb-hover: rgba(18, 28, 36, 0.36);
   --focus-ring: 0 0 0 3px rgba(var(--mint-rgb), 0.26);
+  --beam-c1: #2ea868;
+  --beam-c2: #f08a3c;
+  --beam-c3: #e65c8e;
   --skeleton-base: rgba(15, 32, 48, 0.09);
   --skeleton-shine: rgba(255, 255, 255, 0.84);
   color-scheme: light;
@@ -167,6 +170,9 @@ html[data-theme="dark"] {
   --scroll-thumb: rgba(255, 255, 255, 0.16);
   --scroll-thumb-hover: rgba(255, 255, 255, 0.3);
   --focus-ring: 0 0 0 3px rgba(226, 212, 183, 0.26);
+  --beam-c1: #ffffff;
+  --beam-c2: #dfc9a4;
+  --beam-c3: #94a3b8;
   --skeleton-base: rgba(255, 255, 255, 0.06);
   --skeleton-shine: rgba(255, 255, 255, 0.15);
   color-scheme: dark;
@@ -396,19 +402,17 @@ html.is-mac .sidebar {
   line-height: 1.3;
 }
 .brand-sub {
-  font-family: var(--mono);
-  font-size: 10px;
+  font-family: var(--sans);
+  font-size: 10.5px;
   color: var(--dim);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 .nav-label {
   padding: 16px 10px 6px;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
   color: var(--dim);
 }
 
@@ -489,9 +493,9 @@ html[data-theme="dark"] .nav-item.active {
   margin-top: auto;
   padding: 14px 10px 4px;
   border-top: 1px solid var(--line);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--dim);
-  font-family: var(--mono);
+  font-family: var(--sans);
   line-height: 1.9;
 }
 
@@ -1797,6 +1801,132 @@ textarea.input {
   letter-spacing: -0.7px;
   color: var(--text);
 }
+/* 全渠道 token 估算广告位：一屏一主角的薄荷色大字 + 双 CTA */
+.token-ad .panel-body.token-ad-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px 24px;
+  flex-wrap: wrap;
+  padding: 18px 20px 19px;
+}
+.token-ad-main { flex: 1 1 420px; min-width: 0; }
+.token-ad-figure {
+  margin-top: 9px;
+  font-family: var(--mono);
+  font-size: clamp(26px, 3.4vw, 40px);
+  font-weight: 700;
+  letter-spacing: -1px;
+  line-height: 1.18;
+  color: var(--text);
+}
+.token-ad-figure b {
+  font-size: 1.28em;
+  color: var(--mint);
+  letter-spacing: -1.5px;
+}
+.token-ad-unit { font-size: 0.58em; font-weight: 600; letter-spacing: 0; color: var(--text-soft); }
+.token-ad-sub { margin: 8px 0 0; font-size: 12px; color: var(--muted); line-height: 1.8; }
+.token-ad-sub b { color: var(--text); font-weight: 600; }
+.token-ad-tags { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+.token-ad-actions { display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; }
+
+/* ---------- token 估算：勾选式结构化表 ---------- */
+.estimate-body { padding-top: 12px; }
+.estimate-summary {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 2px 0 14px;
+}
+.estimate-unit {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.estimate-lead { margin: 6px 0 0; line-height: 1.8; }
+.estimate-lead b { font-weight: 600; }
+.estimate-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.estimate-table-wrap {
+  border: 1px solid var(--glass-stroke);
+  border-radius: var(--r-card);
+  overflow: auto;
+  background: var(--glass-fill-subtle);
+  box-shadow: inset 0 1px 0 var(--glass-inner-hi);
+}
+.estimate-table { width: 100%; min-width: 860px; border-collapse: collapse; font-size: 12px; }
+.estimate-table th {
+  padding: 9px 12px;
+  text-align: left;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--hairline);
+}
+.estimate-table td {
+  padding: 9px 12px;
+  vertical-align: middle;
+  color: var(--text-soft);
+  border-bottom: 1px solid var(--line);
+}
+.estimate-table tbody tr:last-child td { border-bottom: 0; }
+.estimate-table tbody tr.off td { opacity: 0.55; }
+.estimate-table tbody tr.muted td { color: var(--muted); }
+.estimate-table td:nth-child(2) { white-space: nowrap; }
+.estimate-table td:nth-child(2) b { margin-right: 6px; font-size: 12px; color: var(--text); }
+.estimate-table .num { font-variant-numeric: tabular-nums; }
+.estimate-basis {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.8px;
+  color: var(--dim);
+}
+.estimate-credited { display: block; margin-top: 2px; font-size: 10px; color: var(--dim); }
+.estimate-table input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+.estimate-table input[type="checkbox"]:disabled { cursor: not-allowed; opacity: 0.45; }
+.estimate-note { margin: 10px 0 0; }
+
+/* ---------- 渠道模型列表：按渠道分组 ---------- */
+.model-group { border-bottom: 1px solid var(--line); }
+.model-group:last-child { border-bottom: 0; }
+.model-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 16px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--hairline);
+}
+.model-group-head b { font-size: 12px; color: var(--text); }
+.model-group-head .model-icon { width: 22px; height: 22px; font-size: 9px; border-radius: 6px; }
+.model-group-note {
+  min-width: 0;
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--dim);
+}
+.model-group.is-off .model-group-head { background: transparent; }
+.model-group-empty {
+  padding: 12px 16px 13px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--muted);
+}
 .quota-tags { display: flex; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
 .quota-grid {
   display: grid;
@@ -2114,6 +2244,57 @@ html[data-theme="dark"] .model-icon.amber {
 }
 
 /* =========================================================
+   动效 · 滚动柔焦渐显（Scroll Reveal）+ 镂空流光边框（BorderBeam）
+   Libraries.dev（MIT）活体微交互致敬，全页仅 1 处流光主线
+   ========================================================= */
+@keyframes revealIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+.reveal-item.is-in {
+  animation: revealIn 560ms var(--ease-out) both;
+}
+.reveal-item.is-in:nth-child(2) { animation-delay: 45ms; }
+.reveal-item.is-in:nth-child(3) { animation-delay: 90ms; }
+.reveal-item.is-in:nth-child(4) { animation-delay: 135ms; }
+.reveal-item.is-in:nth-child(5) { animation-delay: 180ms; }
+
+.beam-ring {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 160deg,
+    var(--beam-c1) 252deg,
+    var(--beam-c2) 308deg,
+    var(--beam-c3) 348deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: beamSpin 3.6s linear infinite;
+  opacity: 0.9;
+}
+@keyframes beamSpin {
+  from { --beam-angle: 0deg; }
+  to { --beam-angle: 360deg; }
+}
+
+/* =========================================================
    响应式
    ========================================================= */
 @media (max-width: 1180px) {
@@ -2138,6 +2319,8 @@ html[data-theme="dark"] .model-icon.amber {
   .hero { grid-template-columns: minmax(0, 1fr); }
   .hero-side { border-left: none; border-top: 1px solid var(--line); }
   .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .token-ad-actions { flex-direction: row; flex-wrap: wrap; width: 100%; }
+  .token-ad-actions .btn { flex: 1 1 auto; }
   .topbar { padding: 12px 16px; }
   .content { padding: 16px 14px 40px; }
   .page-head { padding: 16px; }
@@ -2158,5 +2341,11 @@ html[data-theme="dark"] .model-icon.amber {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
+  }
+  .reveal-item.is-in {
+    animation: none !important;
+  }
+  .beam-ring {
+    display: none;
   }
 }
